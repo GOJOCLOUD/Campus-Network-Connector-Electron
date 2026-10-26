@@ -93,7 +93,7 @@ export default function PermissionGuide({
   //   · Tauri:  录制用 **ListenOnly** tap(`recording.rs` 里明写「不需要辅助功能权限」)⇒ 不需要。
   // 写死任何一个都会对另一个说谎,所以这里按实际实现分两处。
   const needsAcc = ['模拟点击', '键入文本与按键', '拼音自动键入']
-  const noNeedsAcc = ['激活授权', '文件管理', '剪贴板直入（⌃⇧D）', '输入源读取与切换', 'keepalive']
+  const noNeedsAcc = ['激活授权', '文件管理', '剪贴板直入（⌃D）', '输入源读取与切换', 'keepalive']
   if (recordingNeedsAccessibility) {
     needsAcc.splice(3, 0, '录制')
   } else {
