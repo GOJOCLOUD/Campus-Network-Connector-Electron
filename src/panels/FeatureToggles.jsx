@@ -1,7 +1,14 @@
 /**
  * 功能开关区 —— 由功能清单驱动,新增功能自动出现,前端不用改。
+ *
+ * ## 权限说明为什么不在这里写
+ *
+ * 以前失败原因后面直接跟一大串路径("系统设置 → …→ 打开 Safari 开关;开发菜单 → …"),
+ * 用户在**最后一个界面**看到的是一坨字,也不知道该点哪儿。
+ * 现在那一段改成一个「查看权限指引」的入口 —— 讲解全部收在
+ * `PermissionGuide.jsx` 里(逐功能:覆盖什么 / 去哪儿开 / 不开会怎样)。
  */
-export default function FeatureToggles({ featureList, featureStatus, onToggle }) {
+export default function FeatureToggles({ featureList, featureStatus, onToggle, onOpenPermissionGuide }) {
   return (
 <>
   {featureList.map((f) => {
@@ -20,7 +27,6 @@ export default function FeatureToggles({ featureList, featureStatus, onToggle })
     const err = st && st.lastError ? String(st.lastError) : ''
     // Safari 没开是**中性状态**,不是故障:打开 Safari 后会自动接管。
     const safariOff = !!(st && st.safariRunning === false)
-    const needsAutomation = /not authorized|-1743|自动化|automation/i.test(err)
     return (
       <div key={f.id} className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-2">
         <div className="flex items-center justify-between gap-3">
@@ -50,12 +56,16 @@ export default function FeatureToggles({ featureList, featureStatus, onToggle })
         {err ? (
           <div className="mt-1.5 text-xs text-red-700 break-words">
             失败原因:{err}
-            {needsAutomation ? (
-              <span className="block mt-0.5">
-                若提示没有自动化权限:系统设置 → 隐私与安全性 → 自动化 → 找到本应用 → 打开 Safari 开关;
-                若是 Safari 侧:开发菜单 → 允许来自 Apple Events 的 JavaScript。
-              </span>
-            ) : null}
+            {/* 路径与讲解**不在这里明文**(见文件头)—— 只给一个入口。
+                只要有失败原因就给:mac 线上这个功能的失败几乎都是权限/Apple Events
+                相关,而判断「是哪一种」需要看整页,不是看一行字。 */}
+            <button
+              type="button"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onOpenPermissionGuide?.() }}
+              className="block mt-0.5 underline underline-offset-2 hover:text-red-800 text-left"
+            >
+              查看权限指引
+            </button>
           </div>
         ) : null}
       </div>

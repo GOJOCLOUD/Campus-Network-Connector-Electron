@@ -80,6 +80,12 @@ contextBridge.exposeInMainWorld('cnc', {
   requestAccessibility() { return ipcRenderer.invoke('native:requestAccessibility'); },
   openAccessibilitySettings() { return ipcRenderer.invoke('window:openAccessibilitySettings'); },
 
+  // 「权限指引」小页面用的另外两个入口（ADR-0021）
+  //   · 自动化（控制 Safari）—— Safari 复制修复的第二道门
+  //   · 打开 Safari —— Safari 自己的开关没有 URL 可直达，只能送到门口
+  openAutomationSettings() { return ipcRenderer.invoke('window:openAutomationSettings'); },
+  openSafari() { return ipcRenderer.invoke('window:openSafari'); },
+
   // 功能模块（通用接口；新增功能前端不用改）
   getFeatures() { return ipcRenderer.invoke('features:list'); },
   getFeatureStatus(prefix) { return ipcRenderer.invoke(prefix + ':getStatus'); },

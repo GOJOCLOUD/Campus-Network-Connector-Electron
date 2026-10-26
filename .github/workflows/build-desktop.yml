@@ -79,7 +79,7 @@ jobs:
       # - 录制的**单条删除**,以及「点自己界面上的按钮不算一次点击」的契约
       #   (开始录制不再由前端传那张会过期的矩形)。
       - name: UI regression test
-        run: node --test tools/verify/verify-panel-transition.cjs tools/verify/verify-recording-ui.cjs
+        run: node --test tools/verify/verify-panel-transition.cjs tools/verify/verify-recording-ui.cjs tools/verify/verify-permission-guide.cjs
 
       # 硬门禁:平台界面自检(跑不过就不发包)。
       # 盯的是「该藏的步骤有没有真的藏起来」:

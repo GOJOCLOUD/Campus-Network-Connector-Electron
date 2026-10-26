@@ -703,6 +703,45 @@ ipcMain.handle('window:openAccessibilitySettings', async () => {
   }
 });
 
+// 打开「系统设置 → 隐私与安全性 → 自动化」。
+//
+// Safari 复制修复靠 Apple Events 控制 Safari ⇒ macOS 的「自动化」授权是**第二道门**
+// (第一道是 Safari 自己的「允许来自 Apple Events 的 JavaScript」,那个没有 URL 可直达)。
+// 「权限指引」页要能把人直接送到这一页,所以单独给一个 IPC。
+//
+// ⚠️ 这里只保证 URL 被系统接受并打开系统设置;具体落在哪个面板没法在程序里断言
+// —— 所以「权限指引」页同时写了**逐级的文字路径**,那是准绳,按钮只是省一步路。
+ipcMain.handle('window:openAutomationSettings', async () => {
+  if (process.platform !== 'darwin') {
+    return { ok: false, error: '只有 macOS 有「自动化」设置页' };
+  }
+  try {
+    execFileSync('open', [
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
+    ], { stdio: 'ignore' });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+// 打开 Safari。
+//
+// Safari 的「允许来自 Apple Events 的 JavaScript」在**菜单栏的「开发」**里,
+// 没有任何 URL 能直达那个菜单 ⇒ 只能把人送到 Safari 门口,
+// 剩下三步由「权限指引」页把路径写清楚(设置 → 高级 → 开发)。
+ipcMain.handle('window:openSafari', async () => {
+  if (process.platform !== 'darwin') {
+    return { ok: false, error: '只有 macOS 有 Safari' };
+  }
+  try {
+    execFileSync('open', ['-a', 'Safari'], { stdio: 'ignore' });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
 // Settings (unchanged)
 ipcMain.on('settings:setSelectedJson', (_e, fileName) => {
   selectedJsonSetting = String(fileName || '');

@@ -32,6 +32,9 @@ node tools/package-safari-tool.mjs      # 产物在 release-core/safari-tool/
 菜单栏 **开发** → 勾选 **「允许来自 Apple Events 的 JavaScript」**
 （开发菜单本身在 **Safari → 设置 → 高级 → 显示网页开发者功能**）
 
+> 桌面版里**不用背这条路径**:第 4 页右上角的小问号 →「权限指引」页,
+> 那里按功能列着需要哪些授权、去哪儿开、不开会怎样(ADR-0021)。
+
 ### 3. 绑定快捷键
 
 **系统设置 → 键盘快捷键 → App 快捷键 → ＋** → 选 **Copy Repair** → 设一个键（建议 `⌃⌥C`）
