@@ -7,7 +7,7 @@ import KeyboardPanel from './panels/KeyboardPanel'
 import RenameDialog from './panels/RenameDialog'
 import UserAgreement from './panels/UserAgreement'
 import PermissionGuide from './panels/PermissionGuide'
-import { USER_AGREEMENT_MD, TRIAL_SECONDS } from './lib/user-agreement'
+import { USER_AGREEMENT, TRIAL_SECONDS } from './lib/user-agreement'
 
 // cnc API helper — maps to window.cnc IPC calls
 const cnc = window.cnc || {};
@@ -641,7 +641,7 @@ function App() {
 
   const userAgreementProps = {
     mode: userAgreementMode,
-    text: USER_AGREEMENT_MD,
+    agreement: USER_AGREEMENT,
     onAccept: async () => {
       const expiresAt = Date.now() + TRIAL_SECONDS * 1000
       await cnc.startTrial(expiresAt)

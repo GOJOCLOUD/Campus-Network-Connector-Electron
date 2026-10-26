@@ -1,5 +1,5 @@
 /**
- * 权限指引 —— **组件内呈现**的一段内容(不是黑底弹窗)。
+ * 权限指引 —— **组件内呈现**的一段内容(不是黑底弹窗),走 `DocPanel` 那套三段式。
  *
  * ## 为什么要有它
  *
@@ -20,6 +20,14 @@
  * 所以这里**不画遮罩、不另起一层浮层** —— 它直接**替换当前步骤的内容区**
  * (由 App.jsx 通过 Stepper 的 `contentOverride` 传进来),
  * 和别的步骤长得一样,看完点「返回」就回到原来的那一屏。
+ *
+ * ## 布局(2026-10-26 用户口径:「我怀疑连接的地方也一样」)
+ *
+ * 「用户协议布局很烂」时一起查了这里 —— **同病**:
+ * 标题栏跟着正文滚走(滚到一半「返回」就没了)、
+ * 外层内容区自己也在滚(两条滚动条)。
+ * 所以两页**共用** `components/DocPanel.jsx` 的三段式外壳:
+ * 标题栏固定 / 正文可滚(唯一可滚的地方)/ 操作栏固定。
  *
  * ## 事实依据（逐条可核，不是推断）
  *
@@ -46,6 +54,8 @@
  *   · 本页面**不代改**任何系统隐私设置,只把人**送到**对应的设置页 ——
  *     改不改由用户决定(见 ADR-0021)。
  */
+import DocPanel from '../components/DocPanel'
+
 export default function PermissionGuide({
   accessibilityTrusted,
   recordingNeedsAccessibility,
@@ -91,25 +101,18 @@ export default function PermissionGuide({
   needsAcc.push('默认执行（回放）')
 
   return (
-    <div data-testid="permission-guide" className="space-y-3">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h3 className="text-lg font-semibold">权限指引</h3>
-          <p className="text-xs text-gray-500 mt-1">
-            下面按功能列出「需要哪个授权、去哪儿开、不开会怎样」。
-            这些都是<span className="font-medium text-gray-900">一次性</span>的开关,开过之后长期有效,不用每次都设。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="shrink-0 text-gray-500 hover:text-gray-700 px-2 py-1"
-          aria-label="返回"
-        >
-          返回
-        </button>
-      </div>
-
+    <DocPanel
+      testId="permission-guide"
+      title="权限指引"
+      subtitle="下面按功能列出「需要哪个授权、去哪儿开、不开会怎样」。这些都是一次性的开关，开过之后长期有效，不用每次都设。"
+      onClose={onClose}
+      footer={
+        <p className="text-xs text-gray-500 leading-relaxed">
+          本软件<span className="font-medium text-gray-900">不会</span>替你修改系统的隐私设置，上面的按钮只是把你送到对应的设置页。
+          浏览器只支持 <span className="font-medium text-gray-900">Safari</span>。
+        </p>
+      }
+    >
       <div className="space-y-3">
         {/* ① 辅助功能 */}
         <section className="rounded-lg border border-gray-200 overflow-hidden">
@@ -214,13 +217,6 @@ export default function PermissionGuide({
           </div>
         </section>
       </div>
-
-      <div className="pt-3 border-t border-gray-200">
-        <p className="text-xs text-gray-500">
-          本软件<span className="font-medium text-gray-900">不会</span>替你修改系统的隐私设置，上面的按钮只是把你送到对应的设置页。
-          浏览器只支持 <span className="font-medium text-gray-900">Safari</span>。
-        </p>
-      </div>
-    </div>
+    </DocPanel>
   )
 }

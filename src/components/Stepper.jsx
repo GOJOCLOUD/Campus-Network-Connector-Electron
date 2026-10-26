@@ -133,6 +133,7 @@ export default function Stepper({
           currentStep={currentStep}
           direction={hasOverride ? 1 : direction}
           contentKey={hasOverride ? `override:${contentOverrideKey}` : String(currentStep)}
+          scrollable={!hasOverride}
           className={`app-nodrag space-y-2 px-8 text-gray-900 ${contentClassName}`}
         >
           {hasOverride ? contentOverride : stepsArray[currentStep - 1]}
@@ -178,9 +179,28 @@ export default function Stepper({
 
 function StepContentWrapper({
   isCompleted,
-  currentStep,
   direction,
   contentKey,
+  /**
+   * 内容区**自己能不能滚**。
+   *
+   * `true`(默认)＝普通步骤:内容区自己滚,超出部分在区域内滚。
+   *
+   * `false`＝**有内容替换时**(「权限指引」/「用户协议」):
+   * 外层**不滚**,滚动交给替换内容自己的正文区
+   * (见 `components/DocPanel.jsx`)。
+   *
+   * 为什么必须这样(2026-10-26 用户口径:「我怀疑连接的地方也一样」):
+   * 替换内容自己已经是一个「标题栏固定 / 正文可滚 / 操作栏固定」的三段式,
+   * 外层再滚一次就是**两条滚动条** —— 滚外层时正文不动(内容被卡在一屏里),
+   * 滚内层时标题栏和按钮又跟着跑。两条都不对劲。
+   * 所以有替换内容时,**整个面板只有正文一个地方能滚**。
+   *
+   * 另外 `maxHeight` 在这一档要去掉:替换内容的高度由它自己封顶
+   * (`DocPanel` 的 `max-h-[460px]`),外层再压一道 `65vh` 会把
+   * 底部那排按钮(「我同意」)切掉一截。
+   */
+  scrollable = true,
   children,
   className = ''
 }) {
@@ -199,7 +219,12 @@ function StepContentWrapper({
       // 改成 hidden 之后:横向那条滚动条没了,画面「直接划过去」的动画
       // **一点没变** —— 溢出到右边的那部分本来就在可视区外(scrollLeft
       // 一直是 0),看不见,只是多出一条能把它滑出来的滚动条。
-      style={{ position: 'relative', overflowX: 'hidden', overflowY: 'auto', maxHeight: '65vh' }}
+      style={{
+        position: 'relative',
+        overflowX: 'hidden',
+        overflowY: scrollable ? 'auto' : 'hidden',
+        maxHeight: scrollable ? '65vh' : 'none',
+      }}
       animate={{ height: isCompleted ? 0 : parentHeight }}
       transition={{ type: 'spring', duration: 0.4 }}
       className={className}

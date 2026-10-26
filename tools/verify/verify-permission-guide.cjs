@@ -32,6 +32,19 @@
  *      没有黑底遮罩,正文里**不出现 markdown 星号**(粗体渲染成真的 <strong>);
  *   ⑧ **【新】点「我同意」→ 真的调了 startTrial**,协议页消失。
  *
+ * 再后来(还是 2026-10-26)用户指出:「用户协议布局很烂,我怀疑连接的地方也一样,优化」。
+ * 查出来的**同一种病**在两页都有:标题栏跟着正文滚走、外层内容区自己也在滚
+ * (⇒ 两条滚动条)、协议正文是一坨 markdown 纯文本(⇒ `##`/`-`/星号原样显示,
+ * 标题和正文一样大)、按钮被长文顶到屏幕外。
+ *
+ * 于是补了 5 条判据(⑨～⑬):
+ *   ⑨ 协议正文**不得出现 markdown 标记**(`##`、行首 `- `、`**` 都没有);
+ *   ⑩ 协议正文必须渲染成**真标题 + 真列表**(`<h4>`/`<ul>`/`<li>` 都在);
+ *   ⑪ **整个面板只有一条滚动条**:外层内容区不滚,正文区自己滚;
+ *   ⑫ **标题栏与操作栏固定**:正文滚到底后,「返回」和「我同意」位置**一动不动**,
+ *      而且还在视口里(不是被长文顶到屏幕外);
+ *   ⑬ 试用期显示成「7 天」,不是「604800s」。
+ *
  * 前端是打桩跑的(`window.cnc` 整个替换掉),所以这条用例不碰真系统设置、
  * 不碰真 Safari —— 它只验**界面行为**。
  */
@@ -172,9 +185,81 @@ const INSIDE_STEP_CARD = (testid) => {
   return !!(el && el.closest('.rounded-4xl'));
 };
 
+/**
+ * 判据 ⑪ 的探针:量「文档页」的**滚动结构**。
+ *
+ * 用户口径(2026-10-26):「用户协议布局很烂,我怀疑连接的地方也一样,优化」。
+ * 查出来的病根是**两条滚动条**:
+ *   · 外层(Stepper 的步骤内容区)自己也在滚 ⇒ 出现两条滚动条;
+ *   · 标题栏跟着正文一起滚走 ⇒ 滚到一半「返回」找不到了;
+ *   · 底部的「我同意」被长文顶到屏幕外。
+ *
+ * 修法:两页共用 `components/DocPanel.jsx` 的三段式 ——
+ * **标题栏固定 / 正文唯一可滚 / 操作栏固定**,
+ * 并且外层内容区在有替换内容时**不再自己滚**(Stepper 的 `contentOverride` 槽位)。
+ *
+ * 这里量的就是这三件事:
+ *   · `wrapperScrolls` 必须为 false —— 外层不滚;
+ *   · `bodyScrolls`   必须为 true  —— 正文自己滚(长文才有地方放);
+ *   · `header` / `footerButtons` 的位置 —— 供「滚到底后它们还在不在原位」用。
+ */
+const SCROLL_STRUCTURE = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  if (!root) return null;
+  // 外层内容区 = Stepper 里那个带 `space-y-2` 的 motion.div;
+  // 正文区 = DocPanel 里那个 `overflow-y-auto` 的 div。
+  const wrapper = root.closest('.space-y-2');
+  const body = root.querySelector('.overflow-y-auto');
+  // 标题栏 / 操作栏 —— 这两块必须是**固定**的(正文怎么滚都不动)。
+  const headerEl = root.querySelector(`[data-testid="${testid}-header"]`);
+  const footerEl = root.querySelector(`[data-testid="${testid}-footer"]`);
+  const scrolls = (el) => {
+    if (!el) return false;
+    const oy = getComputedStyle(el).overflowY;
+    return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1;
+  };
+  const rect = (el) => {
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return { top: Math.round(b.top), bottom: Math.round(b.bottom) };
+  };
+  return {
+    viewportH: window.innerHeight,
+    wrapperOverflowY: wrapper ? getComputedStyle(wrapper).overflowY : null,
+    wrapperScrolls: scrolls(wrapper),
+    bodyOverflowY: body ? getComputedStyle(body).overflowY : null,
+    bodyScrolls: scrolls(body),
+    bodyScrollHeight: body ? body.scrollHeight : 0,
+    bodyClientHeight: body ? body.clientHeight : 0,
+    header: rect(headerEl),
+    footer: rect(footerEl),
+    footerButtons: footerEl
+      ? [...footerEl.querySelectorAll('button')].map((b) => ({
+          text: b.textContent.trim(),
+          ...rect(b),
+        }))
+      : [],
+  };
+};
+
+/** 把文档区正文滚到底(验「标题栏/操作栏固定」用) */
+const SCROLL_BODY_TO_END = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  const body = root && root.querySelector('.overflow-y-auto');
+  if (!body) return false;
+  body.scrollTop = body.scrollHeight;
+  return true;
+};
+
 async function openApp(browser, base, snapshot) {
   const page = await browser.newPage();
-  await page.setViewport({ width: 520, height: 900 });
+  // 视口 = **真实窗口尺寸 520×640**(Electron `main.js` / Tauri `tauri.conf.json`
+  // 都是这个数,且 `resizable: false`)。
+  //
+  // 为什么不能用一个大视口:「按钮会不会被长文顶到屏幕外」这种判据,
+  // 在 900px 高的视口下**怎么摆都过** ⇒ 断言变空转。
+  // 用真实尺寸,量到的才是用户真实看到的那一屏。
+  await page.setViewport({ width: 520, height: 640 });
   await page.evaluateOnNewDocument(STUB(snapshot));
   await page.goto(base, { waitUntil: 'networkidle0' });
   await new Promise((r) => setTimeout(r, 900));
@@ -247,6 +332,29 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
     const calls = await page.evaluate(() => window.__calls);
     assert.equal(calls.openAccessibilitySettings, 0,
       '点小问号不该直接跳系统设置(那会把人只送到「辅助功能」一页,漏掉 Safari 的开关)');
+
+    // ── 判据 ⑪:指引页**只有一条滚动条**(外层不滚,正文自己滚) ──
+    // 旧实现:外层(步骤内容区)自己也在滚 ⇒ 两条滚动条,滚哪个都不对劲。
+    const guideScroll = await page.evaluate(SCROLL_STRUCTURE, 'permission-guide');
+    assert.ok(guideScroll, '量不到指引页的滚动结构');
+    assert.equal(guideScroll.wrapperScrolls, false,
+      `外层步骤内容区不该自己滚(现在 overflowY=${guideScroll.wrapperOverflowY})—— 两页共用三段式外壳,滚动只在正文里`);
+    assert.equal(guideScroll.bodyScrolls, true,
+      `正文区必须自己滚(overflowY=${guideScroll.bodyOverflowY}, scrollHeight=${guideScroll.bodyScrollHeight}, clientHeight=${guideScroll.bodyClientHeight})—— 长文得有地方放`);
+
+    // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
+    const beforeScroll = guideScroll;
+    assert.ok(beforeScroll.header, '指引页没有标题栏');
+    assert.ok(beforeScroll.footer, '指引页没有操作栏');
+    assert.ok(await page.evaluate(SCROLL_BODY_TO_END, 'permission-guide'), '指引页正文区找不到');
+    await new Promise((r) => setTimeout(r, 250));
+    const afterScroll = await page.evaluate(SCROLL_STRUCTURE, 'permission-guide');
+    assert.deepEqual(afterScroll.header, beforeScroll.header,
+      '正文滚到底后标题栏不该动(标题栏必须固定)');
+    assert.deepEqual(afterScroll.footer, beforeScroll.footer,
+      '正文滚到底后操作栏不该动(操作栏必须固定)');
+    assert.ok(afterScroll.footer.bottom <= afterScroll.viewportH,
+      `操作栏被长文顶到屏幕外了(bottom=${afterScroll.footer.bottom} > 视口高 ${afterScroll.viewportH})`);
 
     // ── 判据 ⑤:指引页**不是黑底弹窗**,而且长在步骤卡片里 ──
     const overlays = await page.evaluate(BLACK_OVERLAY_COUNT);
@@ -340,6 +448,67 @@ test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走�
       await page.evaluate(() => !!document.querySelector('[data-testid="user-agreement"] strong')),
       '用户协议里的粗体应该渲染成真正的 <strong>,不是把 `**` 原样吐出来'
     );
+
+    // ── 判据 ⑨:协议正文**不得出现 markdown 标记** ──
+    // 旧实现:正文是一整段 markdown 纯文本,`## 1. 重要提示`、`- 试用时长：604800s`
+    // 这些标记**原样显示**,标题和正文一样大。
+    assert.ok(!agreement.includes('##'), '用户协议里出现了 markdown 标题标记「##」');
+    assert.ok(!/^\s*[-*+]\s/m.test(agreement), '用户协议里出现了 markdown 列表标记(行首的 - / * / +)');
+    assert.ok(!agreement.includes('**'), '用户协议里出现了 markdown 粗体标记「**」');
+
+    // ── 判据 ⑩:必须渲染成**真标题 + 真列表** ──
+    const structure = await page.evaluate(() => {
+      const root = document.querySelector('[data-testid="user-agreement"]');
+      return {
+        h4: root.querySelectorAll('h4').length,
+        ul: root.querySelectorAll('ul').length,
+        li: root.querySelectorAll('li').length,
+        firstHeading: root.querySelector('h4') ? root.querySelector('h4').textContent.trim() : '',
+      };
+    });
+    assert.ok(structure.h4 >= 7,
+      `协议里应该有真标题(<h4>),现在只有 ${structure.h4} 个 —— 标题不能跟正文一样大`);
+    assert.ok(structure.ul >= 2 && structure.li >= 6,
+      `协议里应该有真列表(<ul>/<li>),现在 ul=${structure.ul} li=${structure.li}`);
+    assert.ok(structure.firstHeading.includes('重要提示'),
+      `协议的第一个标题应该是「1. 重要提示」,现在是「${structure.firstHeading}」`);
+
+    // ── 判据 ⑬:试用期显示成「7 天」,不是「604800s」 ──
+    assert.ok(/试用时长：\s*7\s*天/.test(agreement), '试用期没写成「7 天」');
+    assert.ok(!agreement.includes('604800'), '协议里还在写「604800s」这种秒数');
+
+    // ── 判据 ⑪:协议页**只有一条滚动条**(外层不滚,正文自己滚) ──
+    const agreeScroll = await page.evaluate(SCROLL_STRUCTURE, 'user-agreement');
+    assert.ok(agreeScroll, '量不到协议页的滚动结构');
+    assert.equal(agreeScroll.wrapperScrolls, false,
+      `外层步骤内容区不该自己滚(现在 overflowY=${agreeScroll.wrapperOverflowY})—— 滚动只在正文里`);
+    assert.equal(agreeScroll.bodyScrolls, true,
+      `正文区必须自己滚(overflowY=${agreeScroll.bodyOverflowY}, scrollHeight=${agreeScroll.bodyScrollHeight}, clientHeight=${agreeScroll.bodyClientHeight})`);
+
+    // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
+    const beforeScroll = agreeScroll;
+    assert.ok(beforeScroll.header, '协议页没有标题栏');
+    assert.ok(beforeScroll.footer, '协议页没有操作栏');
+    assert.ok(await page.evaluate(SCROLL_BODY_TO_END, 'user-agreement'), '协议正文区找不到');
+    await new Promise((r) => setTimeout(r, 250));
+    const afterScroll = await page.evaluate(SCROLL_STRUCTURE, 'user-agreement');
+    assert.deepEqual(afterScroll.header, beforeScroll.header,
+      '正文滚到底后标题栏不该动(标题栏必须固定)');
+    assert.deepEqual(afterScroll.footer, beforeScroll.footer,
+      '正文滚到底后操作栏不该动(操作栏必须固定)');
+    assert.ok(afterScroll.footer.bottom <= afterScroll.viewportH,
+      `操作栏被长文顶到屏幕外了(bottom=${afterScroll.footer.bottom} > 视口高 ${afterScroll.viewportH})`);
+    // 操作栏里的按钮(「拒绝 / 我同意」)必须还在 —— 这正是旧布局里被长文顶没的那排按钮
+    for (const b of afterScroll.footerButtons) {
+      const before = beforeScroll.footerButtons.find((x) => x.text === b.text);
+      assert.deepEqual(b, before, `正文滚到底后按钮「${b.text}」的位置变了(操作栏必须固定)`);
+      assert.ok(b.bottom <= afterScroll.viewportH,
+        `按钮「${b.text}」被长文顶到屏幕外了(bottom=${b.bottom} > 视口高 ${afterScroll.viewportH})`);
+    }
+    const acceptStill = afterScroll.footerButtons.find((b) => b.text === '我同意');
+    assert.ok(acceptStill, '协议页里找不到「我同意」按钮');
+    assert.ok(acceptStill.bottom <= afterScroll.viewportH,
+      '「我同意」被长文顶到屏幕外了 —— 这正是要修的那个毛病');
 
     // ── 判据 ⑧:点「我同意」→ 真的调了 startTrial,协议页消失 ──
     await page.evaluate(() => {
