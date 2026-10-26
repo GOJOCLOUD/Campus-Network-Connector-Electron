@@ -29,6 +29,21 @@ export default function Stepper({
    *
    * `contentOverrideKey` 用来在**换内容**时给动画一个不同的 key ——
    * 不给的话 React 会以为还是同一页,切换就没有滑动过渡。
+   *
+   * ## 替换内容必须**自带左右缩进**(2026-10-26)
+   *
+   * 普通步骤的左右缩进来自 `<Step>` 的 `px-8`;
+   * 但替换内容走的是 `SlideTransition` —— `position:absolute; left:0; right:0`。
+   * 绝对定位的包含块是**最近的定位祖先的 padding box**,
+   * 于是它从**卡片内容左缘**就开始铺,本层 `StepContentWrapper` 上的 `px-8`
+   * 被整个跳过 ⇒ 替换内容天生贴边(实测标题文字离卡片左边只剩 1px)。
+   *
+   * 所以**凡是放进这个槽位的内容,都得自己带左右缩进**
+   * (见 `components/DocPanel.jsx`:header / body / footer 各自 `px-8`)。
+   *
+   * ⚠️ 别改成「在这里把替换内容包一层 `px-8`」:
+   * 那样正文滚动容器自己就没有右边距,浮在右缘的 overlay 滚动条
+   * 会**压住行尾的字**。
    */
   contentOverride = null,
   contentOverrideKey = '',
@@ -262,6 +277,10 @@ function SlideTransition({ children, direction, onHeightReady }) {
       animate="center"
       exit="exit"
       transition={{ duration: 0.4 }}
+      // `left:0; right:0` 撑的是**定位祖先的 padding box** ——
+      // 所以这一层(`StepContentWrapper`)上的 `px-8` 对**替换内容无效**,
+      // 替换内容会从卡片内容左缘就贴边开始。
+      // 替换内容必须**自带左右缩进**(见 `components/DocPanel.jsx`)。
       style={{ position: 'absolute', left: 0, right: 0, top: 0 }}
     >
       {children}

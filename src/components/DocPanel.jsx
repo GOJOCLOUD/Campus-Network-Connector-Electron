@@ -41,6 +41,44 @@
  * 但两边遵守同一条规矩:**节与节的间距 > 段与段的间距 > 行与行的行距**。
  * 数字是「谁比谁大」的关系,不是死值 —— 页面自己调,别把三档拉平成一样。
  *
+ * ## 左右留白:为什么加在**每一段自己**身上
+ *
+ * 2026-10-26 用户判定:「左右留白,你还是搞错了」——
+ * 上一轮把**上下**留白做对了,左右还是错的。实测(真实窗口 520×640):
+ *
+ * ```
+ * 卡片(边框盒)      8 .. 512     (卡片自己有 1px 边框 ⇒ 内容区 9 .. 511)
+ * 协议标题文字      9 ..         ← 左边只剩 1px,字几乎贴着圆角边框
+ * 「返回」文字   .. 519           ← 右边跑到卡片右缘 512 **外面**去了
+ * ```
+ *
+ * 病根**不是**「少加了 padding」,而是**加错了层**:
+ *
+ * · 普通步骤的左右缩进来自 `<Step>` 的 `px-8`;
+ * · 文档页走 `Stepper` 的 `contentOverride` 槽位,里面渲染的是
+ *   `SlideTransition` —— `position:absolute; left:0; right:0`。
+ *   绝对定位的包含块是**最近的定位祖先的 padding box**,
+ *   所以它从**卡片内容左缘**就开始铺,`StepContentWrapper` 上的 `px-8`
+ *   被整个跳过 ⇒ 替换内容天生**没有左右缩进**。
+ *
+ * 所以修法是:**header / body / footer 每一段各自带 `px-8`**。
+ *
+ * 为什么不加在根上:根上加了,连**分隔线**(`border-b` / `border-t`)也一起缩进去,
+ * 变成一条断头的短线;而且**正文滚动条**会落到没有右边距的那一侧 ——
+ * 正文区右边没有余量时,浮在右缘的 overlay 滚动条会**压住行尾的字**。
+ * 分开加,三件事各自对:
+ *
+ * | | 结果 |
+ * | --- | --- |
+ * | 文字列 | 41 .. 479(离卡片左右各 33px,与普通步骤的 `px-8` 对齐) |
+ * | 分隔线 | 9 .. 511 满幅横贯卡片内容区 |
+ * | 滚动条 | 浮在 504 .. 511,不压字(文字右缘 479) |
+ *
+ * 「返回」按钮保留 `-mr-2`:按钮自己的 `px-2` 会让**文字**比它的边框内缩 8px,
+ * 这个负边距正好抵掉 ⇒ 文字右缘落在 480,与正文列右缘对齐。
+ *
+ * (判据 ⑰ 盯的就是这件事:文字列离卡片左右边缘都 ≥ 24px,且左右对称。)
+ *
  * ## 高度为什么写死 480px(而不是 vh)
  *
  * 两个 App 的窗口**不是一回事**,得分开说:
@@ -84,10 +122,16 @@ export default function DocPanel({
 }) {
   return (
     <div data-testid={testId} className="flex flex-col max-h-[480px]">
-      {/* ① 标题栏:固定 */}
+      {/* ① 标题栏:固定。
+       *
+       * `px-8` **不是装饰**,是这个外壳能不能左右缩进的关键 ——
+       * `contentOverride` 槽位里的内容是 `position:absolute` 的
+       * (见 `Stepper.jsx` 的 `SlideTransition`),外层 `px-8` 对它无效,
+       * 所以左右缩进只能由**替换内容自己**带。
+       * 分隔线(`border-b`)画在这段的**边框盒**上 ⇒ 仍然是满幅横贯卡片。 */}
       <div
         data-testid={`${testId}-header`}
-        className="shrink-0 flex items-start justify-between gap-4 pb-4 border-b border-gray-100"
+        className="shrink-0 flex items-start justify-between gap-4 px-8 pb-4 border-b border-gray-100"
       >
         <div className="min-w-0">
           <h3 className="text-lg font-semibold text-gray-900 leading-tight">{title}</h3>
@@ -105,16 +149,24 @@ export default function DocPanel({
         </button>
       </div>
 
-      {/* ② 正文:唯一可滚的地方。上下各留 24px,别把字贴到分隔线上 */}
-      <div data-testid={`${testId}-body`} className="flex-1 min-h-0 overflow-y-auto py-6 pr-2">
+      {/* ② 正文:唯一可滚的地方。
+       *
+       * 上下各留 24px(`py-6`),别把字贴到分隔线上;
+       * 左右各留 32px(`px-8`),与普通步骤(`<Step>` 的 `px-8`)对齐。
+       *
+       * **右边不要再另加 `pr-*`**:macOS 的滚动条是 overlay 的(不占地方),
+       * 正文区只要左右缩进一致,滚动条就浮在卡片右缘(504..511),
+       * 而文字右缘在 479 ⇒ 压不到字。
+       * 反过来,若右边多留(如 `pr-16`),左右就不对称了(判据 ⑰ 会红)。 */}
+      <div data-testid={`${testId}-body`} className="flex-1 min-h-0 overflow-y-auto py-6 px-8">
         {children}
       </div>
 
-      {/* ③ 操作栏:固定 */}
+      {/* ③ 操作栏:固定。同样自带 `px-8`,按钮才和正文列对齐。 */}
       {footer ? (
         <div
           data-testid={`${testId}-footer`}
-          className="shrink-0 pt-4 border-t border-gray-100"
+          className="shrink-0 px-8 pt-4 border-t border-gray-100"
         >
           {footer}
         </div>

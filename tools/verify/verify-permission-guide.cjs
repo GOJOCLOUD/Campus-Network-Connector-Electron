@@ -57,6 +57,23 @@
  *      不是「到处多留一点」;
  *   ⑯ **头尾留白**:标题栏↔正文、正文↔操作栏 的间距都 ≥ 24px(不贴边)。
  *
+ * 再后来(还是 2026-10-26)用户判定:「左右留白,你还是搞错了」——
+ * 上下留白对了,**左右还是错的**。实测(真实窗口 520×640):
+ * 协议标题文字离卡片左边只剩 **1px**,「返回」文字右缘 **519**,
+ * 而卡片右缘只有 **512** ⇒ 「返回」跑到卡片**外面**去了。
+ *
+ * 病根不是「少加了 padding」,而是**加错了层**:文档页走 `Stepper` 的
+ * `contentOverride` 槽位,里面是 `SlideTransition`(`position:absolute;
+ * left:0; right:0`)—— 绝对定位的包含块是**定位祖先的 padding box**,
+ * 于是外层 `px-8` 被整个跳过,替换内容天生贴边。
+ *
+ * 于是补了 1 条判据(⑰),盯的是**左右两个方向**:
+ *
+ *   ⑰ **左右留白**:文字列离卡片左右边缘都 ≥ 24px,而且**左右基本对称**
+ *      (|左 − 右| ≤ 4px)—— 少一边的留白、或者一边多一边少,都算错。
+ *      另外「返回」文字的右缘必须与正文列的右缘对齐(不许跑到卡片外),
+ *      标题与正文必须**在同一列**。
+ *
  * 前端是打桩跑的(`window.cnc` 整个替换掉),所以这条用例不碰真系统设置、
  * 不碰真 Safari —— 它只验**界面行为**。
  */
@@ -363,6 +380,111 @@ const SPACING_SCALE = (testid) => {
   return { kind: '块 > 块内的组', l1, l2: groups.length ? Math.min(...groups) : null, l3: null };
 };
 
+/**
+ * 判据 ⑰ 的探针:**左右留白**。
+ *
+ * 用户口径(2026-10-26):「左右留白,你还是搞错了」。
+ *
+ * 这条判据盯的是**两个方向**,不是「总共有多少留白」:
+ *   · 文字列离卡片**左边**和**右边**都要够远(≥ 24px);
+ *   · 两边要**基本对称**(|左 − 右| ≤ 4px)—— 一边 32px 一边 1px 也算错。
+ *
+ * 量的方式:
+ *   · `colInsetLeft/Right` —— 正文区去掉左右内边距后的 **content box**
+ *     (也就是文字真正能占的那一列)离卡片左右边缘多远;
+ *   · `headInsetLeft`     —— **标题文字的墨迹**左缘(用 Range 量真实字形范围,
+ *     不是量容器)离卡片左边多远;
+ *   · `backInsetRight`    —— **「返回」文字的墨迹**右缘离卡片右边多远
+ *     (这一条能抓住「返回」跑到卡片外面去);
+ *   · `footInsetLeft/Right` —— 操作栏内容离卡片左右边缘多远。
+ *
+ * 为什么标题/「返回」要用墨迹:容器量不到**文字实际停在哪**,
+ * 而用户看见的正是墨迹。容器对了、墨迹没对齐,一样是错的。
+ */
+const HORIZONTAL_INSET = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  if (!root) return null;
+  const card = root.closest('.rounded-4xl');
+  const body = root.querySelector('.overflow-y-auto');
+  const header = root.querySelector(`[data-testid="${testid}-header"]`);
+  const footer = root.querySelector(`[data-testid="${testid}-footer"]`);
+  const heading = root.querySelector('h3');
+  if (!card || !body || !header || !heading) return null;
+
+  const cardBox = card.getBoundingClientRect();
+  const bodyBox = body.getBoundingClientRect();
+  const bs = getComputedStyle(body);
+  const padL = parseFloat(bs.paddingLeft) || 0;
+  const padR = parseFloat(bs.paddingRight) || 0;
+
+  // 文字列 = 正文区去掉左右内边距后的 content box
+  const colLeft = bodyBox.left + padL;
+  const colRight = bodyBox.right - padR;
+
+  // 墨迹:用 Range 量文字**真实**的左右缘(不是容器盒)
+  const ink = (el) => {
+    if (!el) return null;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const b = r.getBoundingClientRect();
+    return { left: b.left, right: b.right };
+  };
+  const headInk = ink(heading);
+  const backInk = ink(header.querySelector('button'));
+  // 操作栏的内容(第一个子元素的盒)—— 按钮/段落都是块级,盒就是内容列
+  const footBox = footer && footer.firstElementChild
+    ? footer.firstElementChild.getBoundingClientRect()
+    : null;
+
+  const r1 = (v) => Math.round(v);
+  return {
+    cardLeft: r1(cardBox.left),
+    cardRight: r1(cardBox.right),
+    colInsetLeft: r1(colLeft - cardBox.left),
+    colInsetRight: r1(cardBox.right - colRight),
+    headInsetLeft: headInk ? r1(headInk.left - cardBox.left) : null,
+    backInsetRight: backInk ? r1(cardBox.right - backInk.right) : null,
+    footInsetLeft: footBox ? r1(footBox.left - cardBox.left) : null,
+    footInsetRight: footBox ? r1(cardBox.right - footBox.right) : null,
+  };
+};
+
+/**
+ * 判据 ⑰ 的断言(两页共用一份)。
+ *
+ * 规则只写成「谁比谁大 / 谁比谁小」,不写死具体页面的数字 ——
+ * 换一页内容、换个字号都不该让这条判据失效。
+ */
+function assertHorizontalInset(ins, label) {
+  assert.ok(ins, `量不到${label}的左右留白`);
+  // ① 文字列离左右两边都要够远
+  assert.ok(ins.colInsetLeft >= 24,
+    `${label}的正文离卡片左边只有 ${ins.colInsetLeft}px —— 字几乎贴着圆角边框(用户口径:「左右留白,你还是搞错了」)`);
+  assert.ok(ins.colInsetRight >= 24,
+    `${label}的正文离卡片右边只有 ${ins.colInsetRight}px`);
+  // ② 左右基本对称
+  assert.ok(Math.abs(ins.colInsetLeft - ins.colInsetRight) <= 4,
+    `${label}的左右留白不对称(左 ${ins.colInsetLeft}px / 右 ${ins.colInsetRight}px,差 ${Math.abs(ins.colInsetLeft - ins.colInsetRight)}px) —— 两边必须一样宽`);
+  // ③ 标题的墨迹离左边也要够远(容器对了字没对齐一样是错)
+  assert.ok(ins.headInsetLeft >= 24,
+    `${label}的标题离卡片左边只有 ${ins.headInsetLeft}px`);
+  // ④ 标题与正文必须同一列
+  assert.ok(Math.abs(ins.headInsetLeft - ins.colInsetLeft) <= 2,
+    `${label}的标题(左 ${ins.headInsetLeft}px)与正文(左 ${ins.colInsetLeft}px)不在同一列`);
+  // ⑤ 「返回」不许跑到卡片外面,右缘还要与正文列对齐
+  assert.ok(ins.backInsetRight >= 24,
+    `${label}的「返回」离卡片右边只有 ${ins.backInsetRight}px —— 它跑到卡片外面去了`);
+  assert.ok(Math.abs(ins.backInsetRight - ins.colInsetRight) <= 4,
+    `${label}的「返回」右缘(右 ${ins.backInsetRight}px)与正文列右缘(右 ${ins.colInsetRight}px)没对齐`);
+  // ⑥ 操作栏的内容不许贴边、也不许跑到卡片外
+  if (ins.footInsetLeft !== null) {
+    assert.ok(ins.footInsetLeft >= 24,
+      `${label}的操作栏离卡片左边只有 ${ins.footInsetLeft}px`);
+    assert.ok(ins.footInsetRight >= 24,
+      `${label}的操作栏离卡片右边只有 ${ins.footInsetRight}px`);
+  }
+}
+
 async function openApp(browser, base, snapshot) {
   const page = await browser.newPage();
   // 视口 = **真实窗口尺寸 520×640**(Electron `main.js` / Tauri `tauri.conf.json`
@@ -473,6 +595,14 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
       `标题栏和正文之间太挤了(只有 ${guideScroll.headerToBody}px)—— 用户口径:「你不会留白吗?」`);
     assert.ok(guideScroll.bodyToFooter >= 24,
       `正文和操作栏之间太挤了(只有 ${guideScroll.bodyToFooter}px)`);
+
+    // ── 判据 ⑰:左右留白(两边都够远 + 左右对称) ──
+    // 旧实现:替换内容走 `contentOverride` 槽位(绝对定位撑 padding box)
+    // ⇒ 外层 `px-8` 被跳过,标题离卡片左边只剩 1px、「返回」跑到卡片外面。
+    assertHorizontalInset(
+      await page.evaluate(HORIZONTAL_INSET, 'permission-guide'),
+      '指引页'
+    );
 
     // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
     const beforeScroll = guideScroll;
@@ -641,6 +771,12 @@ test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走�
       `标题栏和正文之间太挤了(只有 ${agreeScroll.headerToBody}px)—— 用户口径:「你不会留白吗?」`);
     assert.ok(agreeScroll.bodyToFooter >= 24,
       `正文和操作栏之间太挤了(只有 ${agreeScroll.bodyToFooter}px)`);
+
+    // ── 判据 ⑰:左右留白(两边都够远 + 左右对称) ──
+    assertHorizontalInset(
+      await page.evaluate(HORIZONTAL_INSET, 'user-agreement'),
+      '协议页'
+    );
 
     // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
     const beforeScroll = agreeScroll;
