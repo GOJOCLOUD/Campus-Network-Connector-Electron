@@ -5,7 +5,7 @@ import DefaultExecutePanel from './panels/DefaultExecutePanel'
 import ClickPanel from './panels/ClickPanel'
 import KeyboardPanel from './panels/KeyboardPanel'
 import RenameDialog from './panels/RenameDialog'
-import UserAgreementDialog from './panels/UserAgreementDialog'
+import UserAgreement from './panels/UserAgreement'
 import PermissionGuide from './panels/PermissionGuide'
 import { USER_AGREEMENT_MD, TRIAL_SECONDS } from './lib/user-agreement'
 
@@ -619,8 +619,6 @@ function App() {
   }
 
   const permissionGuideProps = {
-    open: isPermissionGuideOpen,
-    onClose: () => setIsPermissionGuideOpen(false),
     accessibilityTrusted: isMac
       ? (nativeStatus ? nativeStatus.accessibilityTrusted === true : null)
       : null,
@@ -641,9 +639,7 @@ function App() {
     onSubmit: handleRenameSubmit,
   }
 
-  const userAgreementDialogProps = {
-    open: isUserAgreementOpen,
-    onClose: () => setIsUserAgreementOpen(false),
+  const userAgreementProps = {
     mode: userAgreementMode,
     text: USER_AGREEMENT_MD,
     onAccept: async () => {
@@ -653,6 +649,18 @@ function App() {
       setIsUserAgreementOpen(false)
     },
   }
+
+  // 「用户协议」和「权限指引」都**在组件内呈现**(2026-10-26):
+  // 不再是黑底遮罩弹窗,而是**替换掉当前步骤的内容区**(Stepper 的
+  // contentOverride 槽位)—— 跟别的步骤长得一样,看完点「返回」就回去。
+  //
+  // 两个不会同时开:协议从第 1 页进,指引从第 4 页进;真撞上了以协议为准
+  // (协议是流程的一部分,指引只是讲解)。
+  const contentOverride = isUserAgreementOpen
+    ? <UserAgreement {...userAgreementProps} onClose={() => setIsUserAgreementOpen(false)} />
+    : isPermissionGuideOpen
+      ? <PermissionGuide {...permissionGuideProps} onClose={() => setIsPermissionGuideOpen(false)} />
+      : null
 
   return (
     <div className="app-drag relative h-screen bg-transparent flex flex-col overflow-hidden pt-10 px-2 pb-2">
@@ -679,6 +687,10 @@ function App() {
         // 两个平台的最后一步现在**都是「键盘输入」**
         // (Windows 撤掉「默认执行」之后也是它)⇒ 两边行为一致,按钮都显示。
         hideCompleteButton={false}
+        // 「用户协议」/「权限指引」在**组件内呈现**:替换掉当前步骤的内容区,
+        // 底部那排「上一步/下一步」随之隐藏(替换内容自己带按钮)。
+        contentOverride={contentOverride}
+        contentOverrideKey={isUserAgreementOpen ? 'user-agreement' : 'permission-guide'}
         corner={
           /* macOS 用原生红绿灯(见 main.js 的 titleBarStyle/trafficLightPosition),
              这里只给没有原生按钮的平台兜底 */
@@ -724,10 +736,6 @@ function App() {
       </Stepper>
 
 <RenameDialog {...renameDialogProps} />
-
-<UserAgreementDialog {...userAgreementDialogProps} />
-
-<PermissionGuide {...permissionGuideProps} />
     </div>
   )
 }

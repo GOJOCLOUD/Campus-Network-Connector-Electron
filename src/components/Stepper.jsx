@@ -17,6 +17,22 @@ export default function Stepper({
   disableStepIndicators = false,
   nextDisabled = false,
   /**
+   * **内容替换槽位**(2026-10-26)。
+   *
+   * 传了就用它**替换当前步骤的内容区**,并把底部那排「上一步/下一步」藏起来
+   * —— 替换内容自己带按钮(「返回」/「我同意」…)。
+   *
+   * 为什么要有这个槽位:「权限指引」和「用户协议」以前是 `fixed inset-0
+   * bg-black` 的黑底遮罩浮层,用户口径是「不要单独写一个黑底界面,很丑」。
+   * 改成**组件内呈现**后,它们不再另起一层,而是**占用步骤内容区那一块**,
+   * 跟别的步骤长得一样,看完点「返回」就回到原来那一屏。
+   *
+   * `contentOverrideKey` 用来在**换内容**时给动画一个不同的 key ——
+   * 不给的话 React 会以为还是同一页,切换就没有滑动过渡。
+   */
+  contentOverride = null,
+  contentOverrideKey = '',
+  /**
    * 最后一步**不显示**「Complete」按钮。
    * 用途:当**最后一步就是主操作界面**时 —— 再点一次「完成」会把整个面板收起,
    * 那一屏消失就没法操作了,所以那边把这个按钮去掉。
@@ -36,6 +52,9 @@ export default function Stepper({
   const totalSteps = stepsArray.length;
   const isCompleted = currentStep > totalSteps;
   const isLastStep = currentStep === totalSteps;
+  // 有内容替换时:当前步骤的内容**不渲染**,底部的上一步/下一步也不显示
+  // (替换内容自己带按钮)。
+  const hasOverride = contentOverride !== null && contentOverride !== undefined;
 
   const updateStep = (newStep) => {
     setCurrentStep(newStep);
@@ -112,13 +131,14 @@ export default function Stepper({
         <StepContentWrapper
           isCompleted={isCompleted}
           currentStep={currentStep}
-          direction={direction}
+          direction={hasOverride ? 1 : direction}
+          contentKey={hasOverride ? `override:${contentOverrideKey}` : String(currentStep)}
           className={`app-nodrag space-y-2 px-8 text-gray-900 ${contentClassName}`}
         >
-          {stepsArray[currentStep - 1]}
+          {hasOverride ? contentOverride : stepsArray[currentStep - 1]}
         </StepContentWrapper>
 
-        {!isCompleted && (
+        {!isCompleted && !hasOverride && (
           <div className={`app-nodrag px-8 pb-8 ${footerClassName}`}>
             <div className={`mt-10 flex ${currentStep !== 1 ? 'justify-between' : 'justify-end'}`}>
               {currentStep !== 1 && (
@@ -160,6 +180,7 @@ function StepContentWrapper({
   isCompleted,
   currentStep,
   direction,
+  contentKey,
   children,
   className = ''
 }) {
@@ -185,7 +206,7 @@ function StepContentWrapper({
     >
       <AnimatePresence initial={false} mode="sync" custom={direction}>
         {!isCompleted && (
-          <SlideTransition key={currentStep} direction={direction} onHeightReady={h => setParentHeight(h)}>
+          <SlideTransition key={contentKey} direction={direction} onHeightReady={h => setParentHeight(h)}>
             {children}
           </SlideTransition>
         )}

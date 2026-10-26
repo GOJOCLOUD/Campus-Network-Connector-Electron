@@ -1,5 +1,5 @@
 /**
- * 「权限指引」小页面的回归测试。
+ * 「权限指引」+「用户协议」**组件内呈现**的回归测试。
  *
  * ## 盯的是什么
  *
@@ -7,9 +7,13 @@
  *   · 第 4 页的小问号 tooltip 里一长串「没有「辅助功能」权限:…(点我去系统设置打开)」;
  *   · 功能失败原因后面跟着一段「系统设置 → 隐私与安全性 → 自动化 → …;开发菜单 → …」。
  *
- * 现在改成:小问号**不再直接跳系统设置**,而是打开一个「权限指引」小页面,
+ * 之后改成:小问号**不再直接跳系统设置**,而是打开一个「权限指引」页面,
  * **讲解全部收在那个组件里**(PermissionGuide.jsx),逐功能写清
  * 「覆盖什么 / 去哪儿开 / 不开会怎样」。第 4 页上**不再有权限路径的明文**。
+ *
+ * 再后来(还是 2026-10-26)用户指出:「不要单独写一个黑底界面,很丑,
+ * 包括之前的用户协议也要改」⇒ 两个页面都改成**组件内呈现**:
+ * **替换掉步骤内容区**(Stepper 的 `contentOverride` 槽位),不再画黑底遮罩。
  *
  * ## 判据(每条都要能被旧实现抓住)
  *
@@ -20,6 +24,13 @@
  *   ③ 第 4 页正文**不含**权限路径明文
  *      (旧实现里那串「系统设置 → 隐私与安全性 → 自动化」就在页面上 ⇒ 变红);
  *   ④ 功能失败时给的是「查看权限指引」入口,点它也进指引页。
+ *   ⑤ **【新】指引页不是黑底弹窗**:页面上不存在任何 `fixed + inset-0 + bg-black`
+ *      的遮罩浮层,且指引页**长在步骤卡片里**(.rounded-4xl 之内)
+ *      —— 旧实现是 `fixed inset-0 bg-black bg-opacity-50` ⇒ 变红;
+ *   ⑥ **【新】点「返回」→ 指引页消失,第 4 页内容回来**(不是关掉整个界面);
+ *   ⑦ **【新】用户协议也是组件内呈现**:点「开始试用」→ 协议出现在步骤内容区,
+ *      没有黑底遮罩,正文里**不出现 markdown 星号**(粗体渲染成真的 <strong>);
+ *   ⑧ **【新】点「我同意」→ 真的调了 startTrial**,协议页消失。
  *
  * 前端是打桩跑的(`window.cnc` 整个替换掉),所以这条用例不碰真系统设置、
  * 不碰真 Safari —— 它只验**界面行为**。
@@ -43,6 +54,13 @@ const MIME = {
   '.json': 'application/json',
 };
 
+/** 激活快照:已激活(能跳到第 4 页) */
+const SNAPSHOT_ACTIVATED =
+  "({ deviceUuid: 'test-uuid', trialUsed: true, trialExpiresAt: Date.now() + 86400000, licenseValid: true, license: '' })";
+/** 激活快照:未激活(停在第 1 页,才看得到「开始试用」) */
+const SNAPSHOT_UNACTIVATED =
+  "({ deviceUuid: 'test-uuid', trialUsed: false, trialExpiresAt: 0, licenseValid: false, license: '' })";
+
 /**
  * 打桩的 `window.cnc`。
  *
@@ -50,8 +68,8 @@ const MIME = {
  *   · 多一个功能清单(safari-repair)且**带着一条失败原因** ⇒ 能验判据 ④;
  *   · 三个「打开设置」的方法都**记账** ⇒ 能验判据 ①(不该被调用)。
  */
-const STUB = `(function () {
-  window.__calls = { openAccessibilitySettings: 0, openAutomationSettings: 0, openSafari: 0 };
+const STUB = (snapshot) => `(function () {
+  window.__calls = { openAccessibilitySettings: 0, openAutomationSettings: 0, openSafari: 0, startTrial: 0 };
   window.cnc = {
     platform: 'darwin',
     quit() {}, minimize() {}, maximize() {},
@@ -70,11 +88,9 @@ const STUB = `(function () {
     }),
     setFeatureEnabled() {}, setFeatureEnabledSetting() {},
     getNativeStatus: async () => ({ ok: true, platform: 'darwin', accessibilityTrusted: false }),
-    getActivationSnapshot: async () => ({
-      deviceUuid: 'test-uuid', trialUsed: true,
-      trialExpiresAt: Date.now() + 86400000, licenseValid: true, license: ''
-    }),
-    startTrial: async () => ({}), saveLicense: async () => ({ ok: true }),
+    getActivationSnapshot: async () => (${snapshot}),
+    startTrial: async () => { window.__calls.startTrial++; return {}; },
+    saveLicense: async () => ({ ok: true }),
     clearLicense: async () => ({}), migrateLegacyActivation: async () => ({}),
     listFiles: async () => [{ name: 'demo.json' }],
     saveFile: async () => ({ status: 'success' }),
@@ -133,13 +149,37 @@ const CLICK_QUESTION = () => {
   return true;
 };
 
-/** 指引页弹窗的正文(标题是「权限指引」的那个弹窗) */
+/** 指引页的正文(组件根节点带 data-testid) */
 const GUIDE_TEXT = () => {
-  const nodes = [...document.querySelectorAll('h3')].filter((h) => h.textContent.trim() === '权限指引');
-  if (!nodes.length) return '';
-  const box = nodes[0].closest('div')?.parentElement;
-  return box ? box.innerText : '';
+  const el = document.querySelector('[data-testid="permission-guide"]');
+  return el ? el.innerText : '';
 };
+
+/**
+ * 判据 ⑤ 的探针:页面上有没有「黑底遮罩」浮层。
+ *
+ * 旧实现是 `fixed inset-0 bg-black bg-opacity-50` 的整屏遮罩;
+ * 现在两个页面都**在组件内呈现**,所以这种浮层**一个都不该有**。
+ */
+const BLACK_OVERLAY_COUNT = () => [...document.querySelectorAll('div')].filter((d) => {
+  const c = typeof d.className === 'string' ? d.className : '';
+  return c.includes('fixed') && c.includes('inset-0') && c.includes('bg-black');
+}).length;
+
+/** 判据 ⑤ 的另一半:目标元素是不是**长在步骤卡片里**(卡片 class 含 rounded-4xl) */
+const INSIDE_STEP_CARD = (testid) => {
+  const el = document.querySelector(`[data-testid="${testid}"]`);
+  return !!(el && el.closest('.rounded-4xl'));
+};
+
+async function openApp(browser, base, snapshot) {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 520, height: 900 });
+  await page.evaluateOnNewDocument(STUB(snapshot));
+  await page.goto(base, { waitUntil: 'networkidle0' });
+  await new Promise((r) => setTimeout(r, 900));
+  return page;
+}
 
 test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', async (t) => {
   assert.ok(
@@ -153,11 +193,7 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
   const server = await serveDist(DIST);
   const base = 'http://127.0.0.1:' + server.address().port + '/';
   const browser = await puppeteer.launch({ headless: true, executablePath, args: ['--no-sandbox'] });
-  const page = await browser.newPage();
-  await page.setViewport({ width: 520, height: 900 });
-  await page.evaluateOnNewDocument(STUB);
-  await page.goto(base, { waitUntil: 'networkidle0' });
-  await new Promise((r) => setTimeout(r, 900));
+  const page = await openApp(browser, base, SNAPSHOT_ACTIVATED);
 
   try {
     // ── 到第 4 页(键盘输入 + 功能开关区)──
@@ -212,6 +248,12 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
     assert.equal(calls.openAccessibilitySettings, 0,
       '点小问号不该直接跳系统设置(那会把人只送到「辅助功能」一页,漏掉 Safari 的开关)');
 
+    // ── 判据 ⑤:指引页**不是黑底弹窗**,而且长在步骤卡片里 ──
+    const overlays = await page.evaluate(BLACK_OVERLAY_COUNT);
+    assert.equal(overlays, 0, `指引页不该有黑底遮罩浮层(现在有 ${overlays} 个)—— 用户口径:不要单独写一个黑底界面`);
+    const inCard = await page.evaluate(INSIDE_STEP_CARD, 'permission-guide');
+    assert.ok(inCard, '指引页应该长在步骤卡片(.rounded-4xl)里面,而不是浮在卡片外面');
+
     // ── 指引页里的按钮:「自动化」和「打开 Safari」都能点到 ──
     await page.evaluate(() => {
       const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('打开 Safari'));
@@ -221,12 +263,20 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
     const afterSafari = await page.evaluate(() => window.__calls);
     assert.equal(afterSafari.openSafari, 1, '指引页的「打开 Safari」按钮没生效');
 
-    // ── 判据 ④:功能失败原因旁边给的是「查看权限指引」入口,点它进指引页 ──
+    // ── 判据 ⑥:点「返回」→ 指引页消失,第 4 页内容回来 ──
     await page.evaluate(() => {
-      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('关闭'));
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '返回');
       if (btn) btn.click();
     });
-    await new Promise((r) => setTimeout(r, 300));
+    // 退场动画 0.4s + 余量:退场期间元素**还在 DOM 里**(AnimatePresence 挂着它),
+    // 所以这里必须等动画走完再断言「没了」。
+    await new Promise((r) => setTimeout(r, 1000));
+    const gone = await page.evaluate(() => !document.querySelector('[data-testid="permission-guide"]'));
+    assert.ok(gone, '点「返回」后指引页应该消失');
+    const backText = await page.evaluate(() => document.body.innerText);
+    assert.ok(backText.includes('键盘输入'), '点「返回」后应该回到第 4 页(键盘输入)');
+
+    // ── 判据 ④:功能失败原因旁边给的是「查看权限指引」入口,点它进指引页 ──
     const linkClicked = await page.evaluate(() => {
       const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '查看权限指引');
       if (!btn) return false;
@@ -238,6 +288,69 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
     const guideAgain = await page.evaluate(GUIDE_TEXT);
     assert.ok(guideAgain.includes('允许来自 Apple Events 的 JavaScript'),
       '点「查看权限指引」没有进到指引页');
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走流程', async (t) => {
+  assert.ok(
+    fs.existsSync(path.join(DIST, 'index.html')),
+    '没有 ' + DIST + '/index.html —— 先跑 `npm run build` 再跑这条用例'
+  );
+  const { resolveExecutablePath } = require('../chrome-path.cjs');
+  const executablePath = resolveExecutablePath();
+  assert.ok(executablePath, '找不到 Chrome(puppeteer 没装好?)');
+
+  const server = await serveDist(DIST);
+  const base = 'http://127.0.0.1:' + server.address().port + '/';
+  const browser = await puppeteer.launch({ headless: true, executablePath, args: ['--no-sandbox'] });
+  // 未激活 ⇒ 停在第 1 页,才看得到「开始试用」入口
+  const page = await openApp(browser, base, SNAPSHOT_UNACTIVATED);
+
+  try {
+    // ── 判据 ⑦:点「开始试用」→ 用户协议在**组件内**呈现 ──
+    const started = await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('开始试用'));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    });
+    assert.ok(started, '第 1 页找不到「开始试用」按钮');
+    await new Promise((r) => setTimeout(r, 500));
+
+    const agreement = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="user-agreement"]');
+      return el ? el.innerText : '';
+    });
+    assert.ok(agreement.includes('用户协议'), '点「开始试用」后没有出现用户协议');
+    assert.ok(agreement.includes('我同意'), '用户协议里没有「我同意」按钮');
+
+    // 不该有黑底遮罩(用户口径:不要单独写一个黑底界面)
+    const overlays = await page.evaluate(BLACK_OVERLAY_COUNT);
+    assert.equal(overlays, 0, `用户协议不该有黑底遮罩浮层(现在有 ${overlays} 个)`);
+    // 而且它长在步骤卡片里
+    const inCard = await page.evaluate(INSIDE_STEP_CARD, 'user-agreement');
+    assert.ok(inCard, '用户协议应该长在步骤卡片(.rounded-4xl)里面,而不是浮在卡片外面');
+
+    // 协议正文里不该出现 markdown 星号(粗体要渲染成真正的 <strong>)
+    assert.ok(!agreement.includes('**'), '用户协议里出现了 markdown 星号(界面层不渲染 markdown)');
+    assert.ok(
+      await page.evaluate(() => !!document.querySelector('[data-testid="user-agreement"] strong')),
+      '用户协议里的粗体应该渲染成真正的 <strong>,不是把 `**` 原样吐出来'
+    );
+
+    // ── 判据 ⑧:点「我同意」→ 真的调了 startTrial,协议页消失 ──
+    await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '我同意');
+      if (btn) btn.click();
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    const calls = await page.evaluate(() => window.__calls);
+    assert.equal(calls.startTrial, 1, '点「我同意」没有走 startTrial');
+    const gone = await page.evaluate(() => !document.querySelector('[data-testid="user-agreement"]'));
+    assert.ok(gone, '点「我同意」后协议页应该消失');
   } finally {
     await browser.close();
     server.close();
