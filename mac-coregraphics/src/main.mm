@@ -93,6 +93,11 @@ static std::atomic<bool> g_windowActive{true};
 static std::atomic<double> g_focusAtMs{-1.0};
 // 因「落在这个窗口上」被丢掉的点击次数(诊断用:让「为什么少」看得见)。
 static std::atomic<unsigned long long> g_excludedClicks{0};
+// 鼠标左键**此刻是不是按着**。
+//
+// 用来分辨「这次变前台是被鼠标点击引起的」还是「cmd-tab / 点 Dock 引起的」:
+// 只有前者才可能是一次「点本窗口把 App 拉起来」的点击。
+static std::atomic<bool> g_mouseDown{false};
 
 // ── tap 建好没有 ────────────────────────────────────────────────────
 //
@@ -129,7 +134,14 @@ static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
         return nullptr;
     }
 
+    if (type == kCGEventLeftMouseUp) {
+        // 鼠标抬起来了 —— 之后如果本 App 变前台,那**不是**鼠标点击引起的。
+        g_mouseDown.store(false);
+        return event;
+    }
+
     if (type == kCGEventLeftMouseDown) {
+        g_mouseDown.store(true);
         CGPoint loc = CGEventGetLocation(event);
         bool inRect = false;
         {
@@ -264,7 +276,10 @@ static void recordingThreadFunc() {
         // ② 两仓的原生层行为一致(Rust 版本来就是 ListenOnly)。
         // 与 Rust 版同口径:`commands/native/recording.rs` 的 tap 创建。
         kCGEventTapOptionListenOnly,
-        CGEventMaskBit(kCGEventLeftMouseDown),
+        // 监听**按下**和**抬起** —— 按下用来记点击,抬起用来知道
+        // 「鼠标此刻是不是按着」(见 `cncShouldDropActivationClick`:
+        // 只有被鼠标点击引起的变前台,才可能是「点本窗口把我们拉起来」)。
+        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp),
         tapCallback,
         nullptr);
     g_eventTap = myTap;
@@ -500,6 +515,46 @@ Napi::Value TapFailed(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(info.Env(), g_tapFailed.load());
 }
 
+// 本 App 从后台变前台时,撤掉「点本窗口把 App 拉起来」的那一下点击。
+//
+// **为什么要有这一步**(2026-10-26 用户判定:「点结束也在窗口内,却还是会计入次数」):
+// 用户点「结束」按钮时,本 App 还**在后台**(他刚在浏览器里点完)。点击事件**先**到
+// 事件监听、**后**才把本 App 置为前台 ⇒ 判定那一刻「我们是不是前台」还是
+// `false` ⇒ 那一下被当成外部点击记了进去 ⇒ **点结束也会被计入次数**。
+//
+// 撤掉它之后,用户在别的 App 里点的那些(哪怕坐标恰好落在我们窗口矩形内)
+// 仍然照记 —— 那个场景是「我们一直是后台」,没有「变前台」这回事。
+static void dropActivationClick() {
+    CGRect rect{};
+    bool hasExclude = false;
+    {
+        std::lock_guard<std::mutex> lock(g_excludeMutex);
+        rect = g_excludeRect;
+        hasExclude = g_hasExclude;
+    }
+    bool lastInRect = false;
+    double lastAgeMs = std::numeric_limits<double>::infinity();
+    {
+        std::lock_guard<std::mutex> lock(g_clickMutex);
+        if (!g_clicks.empty()) {
+            const ClickEvent& last = g_clicks.back();
+            lastInRect = hasExclude && CGRectContainsPoint(rect, CGPointMake(last.x, last.y));
+            // 那一次点击是多久之前发生的?(elapsed 是「距录制开始的秒数」)
+            lastAgeMs = (CFAbsoluteTimeGetCurrent() - g_recordingStartSecs - last.elapsed) * 1000.0;
+        }
+    }
+    if (!cncShouldDropActivationClick(g_mouseDown.load(), g_recording.load(),
+                                      lastInRect, lastAgeMs)) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_clickMutex);
+        if (!g_clicks.empty()) g_clicks.pop_back();
+    }
+    // 撤掉的这一次也算「被排除」—— 界面上那行「已忽略 N 次」要把它算进去。
+    g_excludedClicks.fetch_add(1);
+}
+
 // 记下「本 App 现在是不是前台」。
 //
 // 由主进程在窗口 focus / blur 时调用。排除判定要用它 ——
@@ -508,8 +563,15 @@ Napi::Value TapFailed(const Napi::CallbackInfo& info) {
 Napi::Value SetWindowActive(const Napi::CallbackInfo& info) {
     auto env = info.Env();
     bool active = info.Length() >= 1 && info[0].ToBoolean().Value();
-    if (active) g_focusAtMs.store(steadyNowMs());
-    g_windowActive.store(active);
+    if (active) {
+        // 「从后台变前台」这一刻要判断一下:刚才那一下点击是不是
+        // 「点本窗口把 App 拉起来」—— 那一一下**不算**外部点击,得撤掉。
+        bool wasActive = g_windowActive.exchange(true);
+        g_focusAtMs.store(steadyNowMs());
+        if (!wasActive) dropActivationClick();
+    } else {
+        g_windowActive.store(false);
+    }
     return Napi::Boolean::New(env, true);
 }
 
@@ -522,7 +584,20 @@ Napi::Value ExcludedClickCount(const Napi::CallbackInfo& info) {
                              static_cast<double>(g_excludedClicks.load()));
 }
 
-// 排除判定本身(导出来给 Node 用例直接验,不用装 App、不用辅助功能权限)。
+// 「点本窗口把 App 拉到前台」的那一下要不要撤掉(导出来给 Node 用例直接验)。
+//
+// 参数:mouseDown(布尔)、recording(布尔)、lastInRect(布尔)、lastAgeMs(数字)。
+Napi::Value ShouldDropActivationClick(const Napi::CallbackInfo& info) {
+    auto env = info.Env();
+    bool mouseDown = info.Length() >= 1 && info[0].ToBoolean().Value();
+    bool recording = info.Length() >= 2 && info[1].ToBoolean().Value();
+    bool lastInRect = info.Length() >= 3 && info[2].ToBoolean().Value();
+    double lastAgeMs = info.Length() >= 4
+                           ? info[3].As<Napi::Number>().DoubleValue()
+                           : std::numeric_limits<double>::infinity();
+    return Napi::Boolean::New(
+        env, cncShouldDropActivationClick(mouseDown, recording, lastInRect, lastAgeMs));
+}
 //
 // 参数:inRect(布尔)、active(布尔)、focusAgeMs(数字)。
 Napi::Value ShouldExclude(const Napi::CallbackInfo& info) {
@@ -855,6 +930,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         Napi::Function::New(env, ExcludedClickCount));
     exports.Set("shouldExclude",
         Napi::Function::New(env, ShouldExclude));
+    exports.Set("shouldDropActivationClick",
+        Napi::Function::New(env, ShouldDropActivationClick));
     exports.Set("sendText",
         Napi::Function::New(env, SendText));
     exports.Set("sendKey",

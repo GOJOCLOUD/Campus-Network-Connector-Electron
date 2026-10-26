@@ -59,11 +59,47 @@ int main() {
       failed += 1;
     }
   }
+
+  // ── 「点本窗口把 App 拉起来」的那一下要不要撤掉 ──────────────────
+  struct DropCase {
+    bool mouse_down;
+    bool recording;
+    bool last_in_rect;
+    double last_age_ms;
+    bool expect;
+    const char* why;
+  };
+  const DropCase kDropCases[] = {
+      {true, true, true, 0.0, true,
+       "鼠标按着 + 在录制 + 最近一次点击落在我们窗口内 + 刚刚发生 ⇒ 撤"},
+      {false, true, true, 0.0, false,
+       "鼠标没按着(cmd-tab 引起的变前台)⇒ 不撤"},
+      {true, false, true, 0.0, false,
+       "没在录制 ⇒ 不动已有记录"},
+      {true, true, false, 0.0, false,
+       "最近一次点击不在我们窗口矩形内 ⇒ 那是别的 App 的点击,不能撤"},
+      {true, true, true, kCncActivationWindowMs + 1.0, false,
+       "那一下太久以前了 ⇒ 不是激活我们的那一下"},
+      {true, true, true, kCncActivationWindowMs, true, "时间窗边界(含)⇒ 撤"},
+  };
+  for (const DropCase& c : kDropCases) {
+    const bool got = cncShouldDropActivationClick(c.mouse_down, c.recording,
+                                                  c.last_in_rect, c.last_age_ms);
+    if (got != c.expect) {
+      std::printf(
+          "FAIL: %s\n      (mouse_down=%d, recording=%d, last_in_rect=%d, last_age_ms=%.1f) => %d, 期望 %d\n",
+          c.why, c.mouse_down ? 1 : 0, c.recording ? 1 : 0, c.last_in_rect ? 1 : 0,
+          c.last_age_ms, got ? 1 : 0, c.expect ? 1 : 0);
+      failed += 1;
+    }
+  }
+
+  const size_t total = sizeof(kCases) / sizeof(kCases[0]) +
+                       sizeof(kDropCases) / sizeof(kDropCases[0]);
   if (failed > 0) {
-    std::printf("排除判定真值表: %d/%zu 条不通过\n", failed,
-                sizeof(kCases) / sizeof(kCases[0]));
+    std::printf("排除判定真值表: %d/%zu 条不通过\n", failed, total);
     return 1;
   }
-  std::printf("排除判定真值表: %zu 条全过\n", sizeof(kCases) / sizeof(kCases[0]));
+  std::printf("排除判定真值表: %zu 条全过\n", total);
   return 0;
 }

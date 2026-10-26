@@ -41,4 +41,35 @@ static inline bool cncShouldExclude(bool inRect, bool active, double focusAgeMs)
     return focusAgeMs <= kCncFocusGraceMs;
 }
 
+/// 「激活我们的那一下」的时间窗(毫秒)。
+///
+/// 激活发生在鼠标按下后的几毫秒内 ⇒ 300ms 足够宽;
+/// 又足够窄,不会把更早的点击误当成「激活我们的那一下」。
+static constexpr double kCncActivationWindowMs = 300.0;
+
+/// 「点本窗口把 App 拉到前台」的那一下点击,要不要撤掉(**纯函数**,两仓同口径;
+/// Rust 版同名 `should_drop_activation_click`)。
+///
+/// - `mouseDown`   —— 鼠标左键此刻**按着**吗;
+/// - `recording`   —— 此刻正在录制吗;
+/// - `lastInRect`  —— 最近一次录到的点击落在我们窗口矩形内吗;
+/// - `lastAgeMs`   —— 最近一次录到的点击是**多久之前**发生的(毫秒)。
+///
+/// 四个条件**缺一不可**,各自挡掉一种误撤:
+///
+/// - `mouseDown`   —— cmd-tab 也会让本 App 变前台,但那**不带鼠标**;
+///   这种情况下最近一次点击是**别的 App** 的,撤了就是白撤。
+/// - `recording`   —— 没在录制时不要动已有的记录(停止录制后记录还在,给「单条删除」用)。
+/// - `lastInRect`  —— 要撤的必须是**我们窗口上**的那一下。
+/// - `lastAgeMs`   —— 而且必须**刚刚发生**:激活我们的那一下就在几毫秒之前;
+///   更早的点击是别的 App 的,不能撤。
+///
+/// 为什么需要它(2026-10-26 用户判定:「点结束也在窗口内,却还是会计入次数」):
+/// 用户点「结束」时本 App 还**在后台** ⇒ 点击事件先到事件监听、**后**才把本
+/// App 置为前台 ⇒ 判定那一刻 `active` 还是 `false` ⇒ 那一下被当成外部点击记了进去。
+static inline bool cncShouldDropActivationClick(bool mouseDown, bool recording,
+                                                bool lastInRect, double lastAgeMs) {
+    return mouseDown && recording && lastInRect && lastAgeMs <= kCncActivationWindowMs;
+}
+
 #endif  // CNC_EXCLUSION_H

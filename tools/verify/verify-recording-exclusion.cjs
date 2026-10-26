@@ -62,6 +62,20 @@ const TRUTH_TABLE = [
 ];
 
 /**
+ * 「点本窗口把 App 拉到前台」的那一下要不要撤掉 —— 真值表。
+ * [mouseDown, recording, hasLast, lastInRect, 期望]
+ */
+const DROP_TABLE = [
+  // [mouseDown, recording, lastInRect, lastAgeMs, 期望]
+  [true, true, true, 0, true],
+  [false, true, true, 0, false],
+  [true, false, true, 0, false],
+  [true, true, false, 0, false],
+  [true, true, true, 301, false],
+  [true, true, true, 300, true],
+];
+
+/**
  * 建一个**本用例专属**的临时目录,跑完删掉。
  *
  * 删之前核实:路径在系统临时目录下、名字是本用例的固定前缀、不是符号链接。
@@ -130,6 +144,46 @@ test('构建出来的原生模块:shouldExclude 与真值表一致(防止改了�
       `shouldExclude(${inRect}, ${active}, ${age}) 应为 ${expect},实际 ${got}`
     );
   }
+  assert.strictEqual(
+    typeof native.shouldDropActivationClick,
+    'function',
+    '原生模块没有导出 shouldDropActivationClick —— 「激活我们的那一下」没法在产物上核对'
+  );
+  for (const [mouseDown, recording, lastInRect, lastAgeMs, expect] of DROP_TABLE) {
+    const got = native.shouldDropActivationClick(mouseDown, recording, lastInRect, lastAgeMs);
+    assert.strictEqual(
+      got,
+      expect,
+      `shouldDropActivationClick(${mouseDown}, ${recording}, ${lastInRect}, ${lastAgeMs}) ` +
+        `应为 ${expect},实际 ${got}`
+    );
+  }
+});
+
+test('原生层真的会在「变前台」那一刻撤掉那一下点击', () => {
+  const src = fs.readFileSync(MAIN_SRC, 'utf8');
+  // 只看 SetWindowActive 的函数体 —— 整个文件里搜会误命中别处。
+  const start = src.indexOf('Napi::Value SetWindowActive');
+  assert.ok(start >= 0, '没找到 SetWindowActive');
+  const end = src.indexOf('\nNapi::Value ', start + 10);
+  const body = src.slice(start, end < 0 ? undefined : end);
+  assert.match(
+    body,
+    /dropActivationClick\(\)/,
+    'SetWindowActive 里没有调用 dropActivationClick —— ' +
+      '「点本窗口把 App 拉起来」的那一下不会被撤掉 ⇒ 点「结束」也会被计入次数'
+  );
+  // 撤掉那一下的前提是「鼠标此刻按着」⇒ **录制那个 tap** 必须监听鼠标抬起。
+  // 只看 tap 创建那一句 —— 整个文件里搜会误命中发合成点击用的那个 MouseUp。
+  const tapMask = src.match(
+    /CGEventMaskBit\(kCGEventLeftMouseDown\)([^)]*kCGEventLeftMouseUp)?/
+  );
+  assert.ok(tapMask, '没找到录制 tap 的事件掩码');
+  assert.match(
+    tapMask[0],
+    /kCGEventLeftMouseUp/,
+    '录制 tap 没有监听鼠标抬起 —— 分辨不出「鼠标点击引起的变前台」和 cmd-tab'
+  );
 });
 
 test('原生模块真的用的是那个头文件(不许自己抄一份判定)', () => {
