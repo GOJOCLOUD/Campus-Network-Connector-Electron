@@ -189,7 +189,7 @@ Windows 包在 `win` 分支上(与 `mac` 分支独立,CI 按分支出包)⇒ 本
 
 | 字段 | 含义 |
 | --- | --- |
-| `shortcutCtrlS` / `shortcutCtrlShiftD` | 热键**注册**成功没有(被别的 App 抢走就是 `false`) |
+| `shortcutCtrlS` / `shortcutCtrlD` | 热键**注册**成功没有(被别的 App 抢走就是 `false`) |
 | `latchAvailable` / `controlWatcherRunning` | Control 只读观察器在不在跑(不在跑 ⇒ latch 根本解不开) |
 | `latchArmed` | 当前是不是武装的(锁着就触发不了) |
 
