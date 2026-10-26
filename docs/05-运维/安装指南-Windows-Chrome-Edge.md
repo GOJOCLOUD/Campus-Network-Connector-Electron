@@ -2,6 +2,11 @@
 
 适用：Windows 11 上的 Google Chrome 与 Microsoft Edge（两者都是 Chromium 内核，装法一致）。
 
+> **注(2026-10-26)**:本文是 **Windows 线**的安装指南。
+> mac 分支已移除 Chromium 扩展路线(见 [ADR-0020](../06-决策/ADR-0020-mac线只支持Safari-移除Chromium扩展路线.md)),
+> **mac 桌面交付包不再附带 `browser-extension/` 文件夹**;
+> Windows 交付包由 win 分支产出 —— 扩展随安装包进入程序目录,由桌面程序自动注册。
+
 ---
 
 ## 0. 先看这里:**产品用户不用编译**

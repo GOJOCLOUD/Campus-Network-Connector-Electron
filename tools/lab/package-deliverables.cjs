@@ -199,97 +199,6 @@ function zipMac(apps, target) {
   }
 }
 
-/**
- * 确保 Chromium 扩展(复制修复)已经构建好,返回产物目录。
- *
- * ## 为什么 Windows 包里要带它
- *
- * 用户 2026-10-25 原话:「在windows上那个把密文转化成明文的那个功能是失效的,
- * 没有用的」。查下来的根因不是"没写" —— `apps/chromium-extension/`
- * (MV3、自带 10.2MB 字形库、独立可运行)在两个仓库里都存在 ——
- * 是**两个 Windows 安装包里都没有它** ⇒ 那条能力在 Windows 上实际等于零。
- *
- * 2026-10-25 第三次改口径:现在**桌面程序自己能管**了 ——
- * 它把扩展注册进 Chrome/Edge 的外部扩展清单(HKCU,不需要开发者模式)
- * ⇒ 界面上是**一个开关**,和 mac 的「Safari 复制修复」一模一样
- * (见 ADR-0028 / ADR-0018)。
- *
- * 那为什么交付包里**还要**带一份扩展文件夹?
- *   · 兜底:万一用户想手动加载、或者想拿去看一眼;
- *   · 调试:开发者可以在**不装桌面程序**的情况下单独试扩展。
- * **产品用户不需要碰它** —— 装上程序、拨一下开关即可。
- *
- * ## 产物从哪来
- *
- * `node tools/build.mjs chromium` → `dist-core/chromium/`。
- * 它要 `vendor/glyph-db-48.crdb.gz`(参考字形库):
- *   - 优先用 vendor/ 里那份;
- *   - 没有就**从仓库里已入库的那份拷过来**
- *     (`tauri-app/src-tauri/resources/glyph-db-48.crdb.gz`,与 vendor 那份
- *     **逐字节相同** —— 已比对过);
- *   - 再没有才现场重建(要 5 秒以上,且依赖参考字体)。
- */
-function ensureChromiumExtension() {
-  const out = path.join(TAURI_REPO, 'dist-core', 'chromium');
-  const manifest = path.join(out, 'manifest.json');
-  if (fs.existsSync(manifest)) return out;
-
-  const vendorDb = path.join(TAURI_REPO, 'vendor', 'glyph-db-48.crdb.gz');
-  if (!fs.existsSync(vendorDb)) {
-    const shipped = path.join(TAURI_REPO, 'tauri-app', 'src-tauri', 'resources', 'glyph-db-48.crdb.gz');
-    if (fs.existsSync(shipped)) {
-      fs.mkdirSync(path.dirname(vendorDb), { recursive: true });
-      fs.copyFileSync(shipped, vendorDb);
-      console.log('  字形库:用仓库里已入库的那份');
-    } else {
-      console.log('  字形库:就地重建(约 5 秒)…');
-      sh('node', ['tools/build-vendor.mjs'], { cwd: TAURI_REPO, stdio: 'inherit' });
-    }
-  }
-  console.log('  构建 Chromium 扩展…');
-  sh('node', ['tools/build.mjs', 'chromium'], { cwd: TAURI_REPO, stdio: 'inherit' });
-  if (!fs.existsSync(manifest)) {
-    console.error('✖ Chromium 扩展构建失败 ⇒ **不出包**');
-    process.exit(1);
-  }
-  return out;
-}
-
-/**
- * 把扩展目录整个拷进暂存目录(Chrome 要的就是"一个文件夹",
- * 里面顶层有 manifest.json)。
- */
-function copyExtension(srcDir, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const from = path.join(srcDir, entry.name);
-    const to = path.join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      fs.cpSync(from, to, { recursive: true });
-    } else {
-      fs.copyFileSync(from, to);
-    }
-  }
-}
-
-/** 扩展目录必须自洽:少了 manifest 就装不进 Chrome,少了字形库就静默失能 */
-function checkExtensionDir(dir) {
-  const need = [
-    ['manifest.json', '扩展清单(Chrome 靠它认这是一个扩展)'],
-    ['background.js', '后台脚本(字形匹配与还原在这里)'],
-    ['content-main.js', '主世界护栏(拦网页自己改写复制事件)'],
-    ['content-isolated.js', '隔离世界脚本'],
-    [path.join('assets', 'glyph-db.crdb.gz'), '字形参考库(缺了扩展会静默失能)'],
-  ];
-  const missing = need.filter(([rel]) => !fs.existsSync(path.join(dir, rel)));
-  if (missing.length) {
-    console.error('✖ 浏览器扩展产物不齐 ⇒ **不出包**:');
-    for (const [rel, what] of missing) console.error(`    - ${rel}(${what})`);
-    process.exit(1);
-  }
-  console.log(`  ✔ 浏览器扩展产物齐全(${need.length} 项)`);
-}
-
 function zipWin(exes, target) {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'simuinput-win-'));
   try {
@@ -299,13 +208,10 @@ function zipWin(exes, target) {
       names.push(e.name);
     }
 
-    // 浏览器修复扩展:放进包根的 browser-extension/ 文件夹
-    // (文件夹名用 ASCII —— 中文名在 Windows 资源管理器里可能显示成问号)
-    const extSrc = ensureChromiumExtension();
-    const extDest = path.join(stage, 'browser-extension');
-    copyExtension(extSrc, extDest);
-    checkExtensionDir(extDest);
-    names.push('browser-extension');
+    // ⚠️ 2026-10-26:这里**不再**往包根塞 browser-extension/ 文件夹 ——
+    //    mac 分支已移除 Chromium 扩展路线(ADR-0020),本机没有扩展源码可构建。
+    //    扩展**本来就装在安装程序里**(win 分支的 CI 用 extraResources 打进
+    //    程序目录,桌面程序启动时自己注册进 Chrome/Edge,不需要用户手动加载)。
 
     fs.writeFileSync(
       path.join(stage, 'README-Install.txt'),
@@ -333,9 +239,8 @@ function zipWin(exes, target) {
         '  **不需要**开开发者模式,**不需要**自己加载扩展 ——',
         '  桌面程序会自己把扩展挂进 Chrome / Edge。',
         '',
-        '  想要手动加载来单独调试的话,扩展文件夹就在本目录下:',
-        '  **browser-extension**(Chrome:chrome://extensions → 开发者模式 →',
-        '  加载已解压的扩展程序;Edge:edge://extensions → 开发人员模式)。',
+        '  扩展**已经随安装包装进程序目录**了,程序启动时会自己注册进 Chrome/Edge,',
+        '  不需要你手动加载、也不需要开开发者模式。',
         '',
         '  只需要桌面程序、不需要浏览器修复 ⇒ 那个开关不拨即可,其它功能不受影响。',
         '',
@@ -536,29 +441,20 @@ function main() {
     }
   }
 
-  // 5) **Windows 包必须真的带上浏览器扩展** —— 验不过就是"发出去一个没有
-  //    浏览器修复功能的包",而那正是这次要修的东西(用户 2026-10-25:
-  //    「在windows上那个把密文转化成明文的那个功能是失效的,没有用的」)。
-  //
-  //    这条断言是**对着 zip 内容**查的,不是对着暂存目录 —— 暂存目录里有、
-  //    zip 里没有,是打包环节漏掉的最常见形态。
+  // 5) **Windows 包必须有安装说明** ——
+  //    扩展本身随安装程序进入程序目录(win 分支的 CI 负责,那边有门禁核对
+  //    "安装包里真的有扩展"),mac 分支不再额外拷一份(见 ADR-0020)。
+  //    这条断言是**对着 zip 内容**查的,不是对着暂存目录。
   {
     const list = sh('unzip', ['-l', WIN_TARGET]);
-    const must = [
-      'browser-extension/manifest.json',
-      'browser-extension/background.js',
-      'browser-extension/content-main.js',
-      'browser-extension/content-isolated.js',
-      'browser-extension/assets/glyph-db.crdb.gz',
-      'README-Install.txt',
-    ];
+    const must = ['README-Install.txt'];
     const missing = must.filter((f) => !list.includes(f));
     if (missing.length) {
       console.error('\n✖ Windows 包缺东西 ⇒ 这次交付**不算完成**:');
       for (const f of missing) console.error(`    - ${f}`);
       process.exit(1);
     }
-    console.log('\n✔ Windows 包含浏览器扩展(manifest + 三个脚本 + 字形库)与安装说明');
+    console.log('\n✔ Windows 包含安装说明(扩展随安装包进入程序目录,由程序自动注册)');
   }
 }
 

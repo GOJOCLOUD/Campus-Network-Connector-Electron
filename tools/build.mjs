@@ -1,12 +1,14 @@
 /**
  * 构建扩展产物。
  *
- *   node tools/build.mjs chromium
  *   node tools/build.mjs safari
  *
  * 产物：
- *   dist-core/chromium/   —— 可直接"加载已解压的扩展程序"
  *   dist-core/safari/     —— 可交给 safari-web-extension-converter 的 WebExtension 目录
+ *
+ * ⚠️ 2026-10-26:mac 线移除了 Chromium 扩展路线(ADR-0020)——
+ *    mac 版只支持 Safari(走 Apple Events 注入),不再构建任何 Chromium 扩展。
+ *    `apps/chromium-extension/` 与它的构建目标已删除。
  */
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,11 +19,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 
 const TARGETS = {
-  chromium: {
-    outDir: resolve(root, 'dist-core/chromium'),
-    app: resolve(root, 'apps/chromium-extension'),
-    target: ['chrome111'],
-  },
   safari: {
     outDir: resolve(root, 'dist-core/safari'),
     app: resolve(root, 'apps/safari-extension'),
@@ -81,5 +78,5 @@ async function build(name) {
   console.log(`[build] ${name} -> ${cfg.outDir}`);
 }
 
-const target = process.argv[2] || 'chromium';
+const target = process.argv[2] || 'safari';
 await build(target);

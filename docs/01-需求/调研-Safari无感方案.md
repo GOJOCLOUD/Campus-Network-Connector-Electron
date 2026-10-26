@@ -127,6 +127,8 @@ free 个人团队（`teamID=769LN7AY28`，`isFreeProvisioningTeam=1`）用 `Appl
 
 ## 附：本仓库两条已实现路径
 
+> **注(2026-10-26)**:下面第 1 条(Chromium 扩展)已在 mac 线整体移除,见 [ADR-0020](../06-决策/ADR-0020-mac线只支持Safari-移除Chromium扩展路线.md) —— 本节保留作历史追溯。
+
 - **Chromium 扩展**（Chrome/Edge）：全自动，`Cmd+C` 即得正确文字。已实测 6/6。
 - **Safari 热键工具**（本仓库 `tools/safari-repair.mjs` + `release-core/safari-tool/`）：
   复制后按一次快捷键，剪贴板被修正为可见文字。已实测 3/3。

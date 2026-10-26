@@ -85,8 +85,8 @@ node tools/lab/package-deliverables.cjs   # 桌面交付(两个 zip)
 | 路径 | 内容 | 进安装包 |
 | --- | --- | --- |
 | `packages/` | **算法核心** `core/` + **浏览器适配** `browser-adapters/`(TypeScript) | ❌(只有 `vendor/` 里的产物进包) |
-| `apps/` | Chromium / Safari 扩展(辅助形态) | ❌ |
-| `tests/` | 跨浏览器端到端测试与测试页夹具 | ❌ |
+| `apps/` | Safari Web Extension 源码(辅助形态;正式路线是 Apple Events 注入,见 ADR-0001) | ❌ |
+| `tests/` | 测试页夹具与本地测试页服务(跨浏览器 e2e 已随 Chromium 路线移除) | ❌ |
 | `tools/` | 构建脚本 + `lab/` 实验 + `verify/` 校验 | ❌ |
 | `docs/` | **文档系统** | ❌ |
 
@@ -95,7 +95,7 @@ node tools/lab/package-deliverables.cjs   # 桌面交付(两个 zip)
 | 路径 | 内容 |
 | --- | --- |
 | `dist/` `release/` | 产品侧(vite / electron-builder) |
-| `dist-core/` `release-core/` | 算法侧(扩展) |
+| `dist-core/` `release-core/` | 算法侧(Safari 扩展目录、热键工具) |
 | `vendor/` | `npm run build:vendor` 生成;参考库缺失会自动重建(约 5 秒) |
 
 ## 功能模块怎么加
@@ -138,7 +138,6 @@ src/features/<功能名>/index.js
 ```bash
 npm test                                   # 全部自测(必须串行,会真实操作 Safari 标签页)
 npm run test:core                          # 算法核心单元测试(浏览器无关)
-npm run test:e2e                           # Chromium 端到端(会开真实浏览器窗口)
 node tools/verify/verify-ui-platforms.cjs  # 界面裁剪:macOS 4 步 / Windows 2 步(真实浏览器跑)
 
 # 单跑某一条
@@ -151,8 +150,10 @@ node tools/verify/verify-app-e2e.cjs       # 真实端到端(读系统剪贴板�
 
 ## 相关仓库
 
-算法与研究(参考库、栅格化、Chromium 扩展、实验记录)**已并入本仓**:
-`packages/core`(算法核心)、`packages/browser-adapters`(页面守卫)、`apps/`(扩展)、`tests/`(端到端)、`tools/`(脚本)、`docs/`(文档)。
+算法与研究(参考库、栅格化、页面守卫、实验记录)**已并入本仓**:
+`packages/core`(算法核心)、`packages/browser-adapters`(页面守卫)、`apps/`(Safari 扩展源码)、`tests/`(测试页夹具)、`tools/`(脚本)、`docs/`(文档)。
+> mac 线的浏览器字体纠正**只支持 Safari**(Apple Events 注入)——
+> Chromium 扩展路线已于 2026-10-26 整体移除,见 [ADR-0020](docs/06-决策/ADR-0020-mac线只支持Safari-移除Chromium扩展路线.md)。
 
 ## 交接
 
