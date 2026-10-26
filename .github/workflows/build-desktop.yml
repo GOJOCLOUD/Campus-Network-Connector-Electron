@@ -81,6 +81,19 @@ jobs:
       - name: UI regression test
         run: node --test tools/verify/verify-panel-transition.cjs tools/verify/verify-recording-ui.cjs tools/verify/verify-permission-guide.cjs
 
+      # 硬门禁:录制的**判定与接线**(跑不过就不发包)。
+      # 盯的是 2026-10-26 修的那条:「录制功能为什么点击多次只能录上两个」。
+      #   - 判定真值表:排除判定必须是「落在窗口矩形内 **且** 我们是前台」,
+      #     且原生模块与用例**共用同一份头文件**(不许抄一份);产物与真值表也要一致;
+      #   - 接线不变量:preload 的通道主进程都注册了、「开始录制」不许吞异常、
+      #     窗口 focus/blur 真的推给了原生层、界面真的查了 tapFailed、
+      #     真的读了被排除的点击数。
+      # 产物一致性那条要读**构建出来的原生模块** ⇒ 先 build:native。
+      - name: Recording exclusion gate
+        run: |
+          npm run build:native
+          node --test tools/verify/verify-recording-exclusion.cjs tools/verify/verify-recording-bridge.cjs
+
       # 硬门禁:平台界面自检(跑不过就不发包)。
       # 盯的是「该藏的步骤有没有真的藏起来」:
       #   - Windows 上不该出现的「模拟点击(录制)」与「默认执行(回放)」两步;

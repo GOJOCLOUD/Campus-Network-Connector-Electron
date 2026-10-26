@@ -28,6 +28,10 @@ function App() {
   const [clicks, setClicks] = useState([])
   const [clickInputs, setClickInputs] = useState([])
   const [message, setMessage] = useState('')
+  // 因「落在这个窗口上」被丢掉的点击次数 —— 让「为什么少」**看得见**。
+  const [excludedClicks, setExcludedClicks] = useState(0)
+  // 录制**失败/中断**的原因(持久显示,不自动清)。
+  const [recordingError, setRecordingError] = useState('')
   const [isManageMode, setIsManageMode] = useState(false)
   const [jsonFiles, setJsonFiles] = useState([])
   const [selectedJson, setSelectedJson] = useState('')
@@ -204,8 +208,30 @@ function App() {
     let interval
     if (isRecording) {
       interval = setInterval(() => {
-        cnc.getRecordingClicks()
-          .then((serverClicks) => {
+        // **先查事件监听有没有失败** ——
+        // 失败(系统不给权限、或监听被系统关掉)时,界面必须**停下来并报真实原因**,
+        // 不能一直显示「录制中」而其实一个点击都录不到(**静默失败**)。
+        //
+        // 以前这条线没人查:原生层把 `tapFailed` 暴露出来了,前端却从不调它。
+        cnc.tapFailed()
+          .then((failed) => {
+            if (failed) {
+              cnc.stopRecording().catch(() => {})
+              setIsRecording(false)
+              setRecordingError('录制已中断:事件监听失败(请重新开始录制)')
+              return null
+            }
+            return Promise.all([
+              cnc.getRecordingClicks(),
+              // 被排除的点击数(诊断用)—— 老版本没有这个接口时按 0 算
+              typeof cnc.excludedClickCount === 'function'
+                ? cnc.excludedClickCount()
+                : Promise.resolve(0),
+            ])
+          })
+          .then((result) => {
+            if (!result) return
+            const [serverClicks, excluded] = result
             if (Array.isArray(serverClicks)) {
               setClicks(serverClicks)
               setClickInputs(prev => {
@@ -216,6 +242,7 @@ function App() {
                 return next.slice(0, serverClicks.length)
               })
             }
+            if (typeof excluded === 'number') setExcludedClicks(excluded)
           })
           .catch(() => {})
       }, 100)
@@ -299,6 +326,7 @@ function App() {
 
   const handleStart = () => {
     setMessage('')
+    setRecordingError('')
     setCountdown(3)
     const timer = setInterval(() => {
       setCountdown(prev => {
@@ -311,14 +339,20 @@ function App() {
           cnc.startRecording()
             .then((ok) => {
               if (ok === true) {
+                setRecordingError('')
+                setExcludedClicks(0)
                 setIsRecording(true)
                 setMessage('录制已开始')
               } else {
-                setMessage(ok?.error || '启动失败')
+                // **失败要看得见**:原生层现在等事件监听**真的建好**才返回,
+                // 建不起来就带真实原因回来。以前这里恒成功 ⇒ 界面显示
+                // 「录制已开始」,其实一个点击都录不到(**静默失败**)。
+                setRecordingError(ok?.error || '启动失败')
+                setIsRecording(false)
               }
               setTimeout(() => setMessage(''), 1000)
             })
-            .catch(() => { setMessage('启动失败'); setTimeout(() => setMessage(''), 1000) })
+            .catch(() => { setRecordingError('启动失败'); setTimeout(() => setMessage(''), 1000) })
           return 0
         }
         return prev - 1
@@ -583,6 +617,8 @@ function App() {
     isRecording,
     clicks,
     message,
+    excludedClicks,
+    recordingError,
     clickInputs,
     onClickInputChange: (index, v) => setClickInputs(prev => { const next = [...prev]; next[index] = v; return next }),
     onStart: handleStart,

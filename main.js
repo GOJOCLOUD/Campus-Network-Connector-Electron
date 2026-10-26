@@ -51,6 +51,19 @@ function nativeCall(name, ...args) {
     return null;
   }
 }
+/**
+ * 调用原生能力；出错**如实抛出去**。
+ *
+ * 给「不能假装成功」的那几处用(比如开始录制)——
+ * `nativeCall` 会把异常吞掉返回 null,那样界面就会显示「录制已开始」,
+ * 其实一个点击都录不到(**静默失败**)。
+ */
+function nativeCallStrict(name, ...args) {
+  if (!native || typeof native[name] !== 'function') {
+    throw new Error(`${name} 在当前平台(${process.platform})不可用`);
+  }
+  return native[name](...args);
+}
 const { loadFeatures } = require('./src/features');
 
 // ── Paths ──
@@ -901,7 +914,10 @@ ipcMain.handle('native:startRecording', async () => {
       const b = mainWindow.getBounds();
       rect = [b.x, b.y, b.x + b.width, b.y + b.height];
     }
-    nativeCall('startRecording', rect || []);
+    // **不能假装成功**:原生层现在会等事件监听**真的建好**才返回,
+    // 建不起来就抛错 —— 这里把原因如实带回界面。
+    // (Rust 版同口径:那边本来就同步等 tap 建好。)
+    nativeCallStrict('startRecording', rect || []);
     return true;
   } catch (e) {
     return { error: e.message };
@@ -937,6 +953,15 @@ ipcMain.handle('native:isRecording', async () => {
 
 ipcMain.handle('native:tapFailed', async () => {
   return nativeCall('tapFailed', );
+});
+
+// 因「落在这个窗口上」被丢掉的点击次数(诊断用)。
+//
+// 让「为什么少」**看得见**:界面上会显示这个数,用户能自己核对
+// 「我点的那些到底有多少被当成点自己身上丢掉了」。
+ipcMain.handle('native:excludedClickCount', async () => {
+  const n = nativeCall('excludedClickCount', );
+  return typeof n === 'number' ? n : 0;
 });
 
 // File management
@@ -1087,6 +1112,19 @@ function createWindow() {
   };
   mainWindow.on('move', refreshExcludeRect);
   mainWindow.on('resize', refreshExcludeRect);
+
+  // 窗口拿到/失去焦点 → 告诉原生层「我们是不是前台」。
+  //
+  // 录制的排除判定要用它:**只在自己是前台时**,落在自己窗口上的点击才算
+  // 「点自己身上」。光按几何位置排除是错的 —— 自己的窗口可能压在别的 App 上,
+  // 用户在那个 App 里点到的坐标**恰好落在我们窗口的矩形内**,却不是点在
+  // 我们的界面上,那种点击会被统统丢掉
+  // (实测两个 App 的窗口都摆在屏幕右侧 x=700..1220,在浏览器里点页面时大量
+  //  点击被丢,最后只剩零星两条 ⇒ **「2」不是上限,是落点位置**)。
+  //
+  // (Tauri 版同口径:窗口事件里处理,见 tauri-app/src-tauri/src/lib.rs。)
+  mainWindow.on('focus', () => nativeCall('setWindowActive', true));
+  mainWindow.on('blur', () => nativeCall('setWindowActive', false));
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();

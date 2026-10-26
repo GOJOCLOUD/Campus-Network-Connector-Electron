@@ -12,6 +12,8 @@ export default function ClickPanel({
   isRecording,
   clicks,
   message,
+  excludedClicks,
+  recordingError,
   clickInputs,
   onClickInputChange,
   onStart,
@@ -47,6 +49,11 @@ export default function ClickPanel({
               ) : isRecording ? (
                 <div className="flex flex-col space-y-2">
                   <p className="text-sm text-green-500">录制中...</p>
+                  {/* 被排除的点击数 —— 让「为什么少」**看得见**。
+                      (这些点击落在本窗口上、且本应用在前台,所以不计入) */}
+                  {excludedClicks > 0 && (
+                    <p className="text-sm text-gray-500">已忽略 {excludedClicks} 次(点在本窗口上的点击不计入)</p>
+                  )}
                   <h3 className="font-medium">点击坐标：</h3>
                   {clicks.length > 0 ? (
                     <ul className="space-y-1 max-h-48 overflow-auto">
@@ -58,7 +65,14 @@ export default function ClickPanel({
                 </div>
               ) : (
                 <div className="flex flex-col space-y-2">
+                  {/* 录制失败/中断的原因 —— **持久显示**,不自动清。
+                      (静默失败最怕的就是界面一直显示「录制中」) */}
+                  {recordingError && <p className="text-sm text-red-500">{recordingError}</p>}
                   {message && <p className="text-sm text-gray-500">{message}</p>}
+                  {/* 被排除的点击数 —— 让「为什么少」**看得见** */}
+                  {excludedClicks > 0 && (
+                    <p className="text-sm text-gray-500">已忽略 {excludedClicks} 次(点在本窗口上的点击不计入)</p>
+                  )}
                   {clicks.length > 0 ? (
                     <>
                       <h3 className="font-medium">点击坐标（可配置每次输入）：</h3>

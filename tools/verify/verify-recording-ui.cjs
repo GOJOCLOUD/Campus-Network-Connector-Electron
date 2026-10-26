@@ -1,11 +1,13 @@
 /**
- * 录制的回归测试：**单条删除**能删对那一条,以及「点自己界面上的按钮不算一次点击」
- * 的契约没被前端破坏。
+ * 录制的回归测试:**单条删除**能删对那一条,「点自己界面上的按钮不算一次点击」
+ * 的契约没被前端破坏,以及**失败要看得见**。
  *
  * ## 需求(用户反馈)
  *
  * 1. 录制时点击软件内部**不该**算一次点击 —— 尤其点「结束」按钮。
  * 2. 录到的点击**必须能单条删除**,不能只有一次性清空。
+ * 3. 2026-10-26:「录制功能为什么点击多次只能录上两个?应该是出问题了」。
+ *    ⇒ 界面必须能回答「少的那几条去哪了」,以及**失败不能静默**。
  *
  * ## 这条用例盯的是什么
  *
@@ -19,12 +21,23 @@
  *   位置算,并且在窗口每次移动/变高时刷新。前端传的那份只是「开始那一刻」的
  *   一张快照,窗口一动就过期(点「结束」会被记成一次点击)。
  *   所以这里断言 `startRecording` **不带任何参数**。
+ *
+ * - **失败不静默**(2026-10-26 的核心):
+ *   ① 原生层监听失败(`tapFailed`)⇒ 界面**必须停掉「录制中」**并报原因。
+ *      以前前端**从不调** `tapFailed` ⇒ 界面永远显示「录制中」,其实一个点击
+ *      都录不到 —— 用户只会觉得「软件坏了」。
+ *   ② 开始录制失败(原生层把真实原因带回来)⇒ 界面**必须显示那个原因**。
+ *      以前 Electron 那边恒返回 true ⇒ 显示「录制已开始」,其实根本没在录。
+ *
+ * - **被排除的点击数看得见**:
+ *   界面显示原生层的 `excludedClickCount` ⇒ 用户能自己核对
+ *   「我点的那些到底有多少被当成点自己身上丢掉了」。
  */
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('http');
+const http = require('node:http');
 const puppeteer = require('puppeteer');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -41,7 +54,11 @@ const MIME = {
 
 /**
  * 桩:激活态 + 一份「录到的点击」。
- * `window.__recStub` 用来把调用记录带出来(开始录制带了几个参数、删了哪一条)。
+ * `window.__recStub` 用来把调用记录带出来(开始录制带了几个参数、删了哪一条),
+ * 以及**摆出要验的那些状态**:
+ *   - `tapFailed`     监听失败了吗
+ *   - `excludedValue` 被排除的点击数
+ *   - `startResult`   开始录制的返回值(true / {error})
  */
 const STUB = `(function () {
   window.__recStub = {
@@ -53,6 +70,10 @@ const STUB = `(function () {
     startArgs: [],
     removed: [],
     cleared: false,
+    tapFailed: false,
+    excludedValue: 0,
+    startResult: undefined,
+    stopped: false,
   };
   const stub = window.__recStub;
   window.cnc = {
@@ -83,9 +104,9 @@ const STUB = `(function () {
     pinyinInput: async () => ({ status: 'success' }),
     startRecording: async function () {
       stub.startArgs.push(Array.prototype.slice.call(arguments));
-      return true;
+      return stub.startResult === undefined ? true : stub.startResult;
     },
-    stopRecording: async () => stub.clicks.slice(),
+    stopRecording: async () => { stub.stopped = true; return stub.clicks.slice(); },
     getRecordingClicks: async () => stub.clicks.slice(),
     clearRecordingClicks: async () => { stub.cleared = true; stub.clicks = []; return true; },
     removeRecordingClick: async (index) => {
@@ -94,7 +115,8 @@ const STUB = `(function () {
       return true;
     },
     isRecording: async () => false,
-    tapFailed: async () => false,
+    tapFailed: async () => stub.tapFailed,
+    excludedClickCount: async () => stub.excludedValue,
     settings: { setSelectedJson() {} },
   };
 })();`;
@@ -144,7 +166,15 @@ const READ_ROWS = () =>
     hasDelete: !!li.querySelector('button[aria-label^="删除第"]'),
   }));
 
-test('录制:录完能单条删除,开始录制不再由前端传那张会过期的矩形', async (t) => {
+/** 整个界面上有没有这段文字 */
+const HAS_INNER_TEXT = (text) => document.body.innerText.includes(text);
+
+/**
+ * 开一个浏览器、跑到第 3 页(录制面板),并把 `window.__recStub` 摆成要验的样子。
+ *
+ * 返回 { page, browser, server } —— 调用方负责在 `t.after` 里收掉。
+ */
+async function openRecordingPanel(t, stubSetup) {
   assert.ok(
     fs.existsSync(path.join(DIST, 'index.html')),
     '没有 ' + DIST + '/index.html —— 先跑 `npm run build` 再跑这条用例'
@@ -169,6 +199,17 @@ test('录制:录完能单条删除,开始录制不再由前端传那张会过期
   // 到第 3 页(录制面板)
   await page.evaluate(GOTO_STEP, 3);
   await new Promise((r) => setTimeout(r, 800));
+
+  if (stubSetup) {
+    await page.evaluate((setup) => {
+      Object.assign(window.__recStub, setup);
+    }, stubSetup);
+  }
+  return { page, browser, server };
+}
+
+test('录制:录完能单条删除,开始录制不再由前端传那张会过期的矩形', async (t) => {
+  const { page } = await openRecordingPanel(t, null);
 
   // 开始 → 倒计时 3 秒
   assert.ok(await page.evaluate(CLICK_TEXT, '开始'), '找不到「开始」按钮');
@@ -228,5 +269,56 @@ test('录制:录完能单条删除,开始录制不再由前端传那张会过期
   assert.ok(
     rows.every((r) => r.hasDelete),
     '删完之后剩下的每一条旁边仍然要有删除按钮'
+  );
+});
+
+test('录制:监听失败时界面不能一直显示「录制中」,必须停下来并报原因', async (t) => {
+  // 摆出「原生层的监听已经失败」这个状态
+  const { page } = await openRecordingPanel(t, { tapFailed: true });
+
+  assert.ok(await page.evaluate(CLICK_TEXT, '开始'), '找不到「开始」按钮');
+  await new Promise((r) => setTimeout(r, 4200));
+
+  assert.ok(
+    !(await page.evaluate(HAS_INNER_TEXT, '录制中')),
+    '监听已经失败了,界面还在显示「录制中」—— 这是**静默失败**:用户以为在录,其实一个点击都收不到'
+  );
+  assert.ok(
+    await page.evaluate(HAS_INNER_TEXT, '录制已中断'),
+    '监听失败时界面没有给出任何原因 —— 用户只会觉得「软件坏了」'
+  );
+
+  // 也应当把录制停掉(别让原生层一直开着监听)
+  const stopped = await page.evaluate(() => window.__recStub.stopped);
+  assert.ok(stopped, '监听失败后没有调用 stopRecording');
+});
+
+test('录制:开始录制失败时界面要显示原生层带回来的真实原因', async (t) => {
+  // 原生层现在会等事件监听**真的建好**才返回;建不起来就带原因回来
+  const reason = '事件监听建不起来(系统拒绝了监听请求)';
+  const { page } = await openRecordingPanel(t, { startResult: { error: reason } });
+
+  assert.ok(await page.evaluate(CLICK_TEXT, '开始'), '找不到「开始」按钮');
+  await new Promise((r) => setTimeout(r, 4200));
+
+  assert.ok(
+    !(await page.evaluate(HAS_INNER_TEXT, '录制已开始')),
+    '开始录制失败了,界面却显示「录制已开始」—— 又是静默失败'
+  );
+  assert.ok(
+    await page.evaluate(HAS_INNER_TEXT, reason),
+    '开始录制失败时界面没有显示原生层给的真实原因'
+  );
+});
+
+test('录制:被排除的点击数要显示出来(让「为什么少」看得见)', async (t) => {
+  const { page } = await openRecordingPanel(t, { excludedValue: 7 });
+
+  assert.ok(await page.evaluate(CLICK_TEXT, '开始'), '找不到「开始」按钮');
+  await new Promise((r) => setTimeout(r, 4200));
+
+  assert.ok(
+    await page.evaluate(HAS_INNER_TEXT, '已忽略 7 次'),
+    '界面上没有显示「被排除的点击数」—— 用户点了 10 次只录到 2 次,却看不到另外 8 次去哪了'
   );
 });

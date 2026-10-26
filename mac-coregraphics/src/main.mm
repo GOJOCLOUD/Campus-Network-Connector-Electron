@@ -5,9 +5,14 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <vector>
 #include <unistd.h>
+
+// 排除判定的纯逻辑(单独成文件,好让一条独立用例编译同一份代码 —— 见文件头)
+#include "exclusion.h"
 
 // ── 辅助功能权限 ───────────────────────────────────────────────────
 //
@@ -73,6 +78,45 @@ static CGRect g_excludeRect{};
 static std::mutex g_excludeMutex;
 static std::atomic<bool> g_tapFailed{false};
 
+// ── 排除判定要用的三样东西 ──────────────────────────────────────────
+//
+// 光按几何位置排除是**错的**(见 exclusion.h 的说明):自己的窗口可能压在别的
+// App 上,用户在那个 App 里点到的坐标**恰好落在我们窗口的矩形内**,却**不是**
+// 点在我们的界面上 ⇒ 纯几何判定会把这些点击统统丢掉
+// (这就是「点多次只录上两个」的根因)。
+//
+// 所以排除 = 落在窗口矩形内 **且** 我们现在是**前台**。
+// 初始值 **true**(保守):万一 focus/blur 事件没送到,也按旧口径排除矩形内的点击,
+// 不会退化成「点自己界面上的按钮被记成一次点击」。
+static std::atomic<bool> g_windowActive{true};
+// 最近一次成为前台的时刻(毫秒,steady_clock);-1 = 从来没在前台过。
+static std::atomic<double> g_focusAtMs{-1.0};
+// 因「落在这个窗口上」被丢掉的点击次数(诊断用:让「为什么少」看得见)。
+static std::atomic<unsigned long long> g_excludedClicks{0};
+
+// ── tap 建好没有 ────────────────────────────────────────────────────
+//
+// 0 = 还在建;1 = 建好了;2 = 建不起来。
+// `recordingStart` **等**它变成 1 或 2 再返回 —— 不等的话界面会说「录制已开始」,
+// 但其实一个点击都录不到(**静默失败**,2026-10-26 用户判定)。
+static std::mutex g_tapMutex;
+static std::condition_variable g_tapCv;
+static int g_tapState = 0;
+
+/// 当前时刻(毫秒,steady_clock 单调钟)。
+static double steadyNowMs() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// 距上次成为前台过了多久(毫秒);从来没在前台过 = 无穷大。
+static double focusAgeMs() {
+    double at = g_focusAtMs.load();
+    if (at < 0) return std::numeric_limits<double>::infinity();
+    return steadyNowMs() - at;
+}
+
 // ── Event Tap Callback ───────────────────────────────────────────────────
 
 static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
@@ -87,12 +131,19 @@ static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
 
     if (type == kCGEventLeftMouseDown) {
         CGPoint loc = CGEventGetLocation(event);
-        bool excluded = false;
+        bool inRect = false;
         {
             std::lock_guard<std::mutex> lock(g_excludeMutex);
-            excluded = g_hasExclude && CGRectContainsPoint(g_excludeRect, loc);
+            inRect = g_hasExclude && CGRectContainsPoint(g_excludeRect, loc);
         }
+        // **只在自己是前台时**才算「点自己身上」——
+        // 否则会把「点在别的 App 上、坐标恰好落在我们窗口矩形内」的点击误丢
+        // (见 exclusion.h 的 `cncShouldExclude`)。
+        bool excluded =
+            cncShouldExclude(inRect, g_windowActive.load(), focusAgeMs());
         if (excluded) {
+            // 记一笔:让「为什么少」**看得见**(界面上会显示这个数)。
+            g_excludedClicks.fetch_add(1);
             return event;
         }
 
@@ -200,32 +251,55 @@ static void controlWatchThreadFunc() {
 // ── Recording Thread ────────────────────────────────────────────────────
 
 static void recordingThreadFunc() {
-    g_eventTap = CGEventTapCreate(
+    CFMachPortRef myTap = CGEventTapCreate(
         kCGSessionEventTap,
         kCGHeadInsertEventTap,
-        kCGEventTapOptionDefault,
+        // **ListenOnly**:只读监听,不改也不吞事件。
+        //
+        // 会话级(CSessionEventTap)的 ListenOnly **不需要「辅助功能」权限**
+        // —— 这是 macOS 的例外(同一个文件里的 Ctrl latch 就是靠这一条
+        // 在 ad-hoc 签名下也能用)。改成 ListenOnly 之后:
+        // ① 录制不再依赖「辅助功能」授权(那正是用户「两个辅助功能没有给全
+        //    所以测试不了」卡住的地方);
+        // ② 两仓的原生层行为一致(Rust 版本来就是 ListenOnly)。
+        // 与 Rust 版同口径:`commands/native/recording.rs` 的 tap 创建。
+        kCGEventTapOptionListenOnly,
         CGEventMaskBit(kCGEventLeftMouseDown),
         tapCallback,
         nullptr);
+    g_eventTap = myTap;
 
-    if (!g_eventTap) {
+    if (!myTap) {
         g_recording = false;
         g_tapFailed = true;
+        {
+            std::lock_guard<std::mutex> lock(g_tapMutex);
+            g_tapState = 2;  // 建不起来
+        }
+        g_tapCv.notify_all();
         return;
     }
 
-    auto rls = CFMachPortCreateRunLoopSource(kCFAllocatorDefault,
-                                             g_eventTap, 0);
-    g_runLoop = CFRunLoopGetCurrent();
-    CFRunLoopAddSource(g_runLoop, rls, kCFRunLoopCommonModes);
+    auto rls = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, myTap, 0);
+    CFRunLoopRef myRunLoop = CFRunLoopGetCurrent();
+    g_runLoop = myRunLoop;
+    CFRunLoopAddSource(myRunLoop, rls, kCFRunLoopCommonModes);
+    {
+        std::lock_guard<std::mutex> lock(g_tapMutex);
+        g_tapState = 1;  // 建好了
+    }
+    g_tapCv.notify_all();
     CFRunLoopRun();
 
     // Cleanup
-    CFMachPortInvalidate(g_eventTap);
-    CFRelease(g_eventTap);
+    CFMachPortInvalidate(myTap);
+    CFRelease(myTap);
     CFRelease(rls);
-    g_eventTap = nullptr;
-    g_runLoop = nullptr;
+    // **只在全局还指着「我们这个」的时候才清空** ——
+    // 否则上一条录制线程收尾时会把**新**那条的 run loop / tap 抹掉,
+    // 新录制就停不下来了(线程赖着不走,还在偷偷记点击)。
+    if (g_eventTap == myTap) g_eventTap = nullptr;
+    if (g_runLoop == myRunLoop) g_runLoop = nullptr;
 }
 
 // ── N-API Functions ─────────────────────────────────────────────────────
@@ -264,6 +338,8 @@ Napi::Value MouseGetPosition(const Napi::CallbackInfo& info) {
 //
 // `rect` = 排除矩形 [l, t, r, b](自身窗口的屏幕坐标范围);
 // 传空 = 不排除任何位置(自检的对照组用这个)。
+//
+// 返回 false = **事件监听没建起来**(系统拒绝了监听请求)⇒ 调用方要如实报错。
 static bool recordingStart(const double* rect, int rectLen) {
     if (g_recording) return false;
     {
@@ -280,11 +356,28 @@ static bool recordingStart(const double* rect, int rectLen) {
     }
     g_recording = true;
     g_tapFailed = false;
+    g_excludedClicks.store(0);
     g_recordingStartSecs = CFAbsoluteTimeGetCurrent();
+    {
+        std::lock_guard<std::mutex> lock(g_tapMutex);
+        g_tapState = 0;  // 还在建
+    }
 
     g_recordingThread = std::thread(recordingThreadFunc);
     g_recordingThread.detach();
-    return true;
+
+    // **等 tap 建好再返回** —— 建不起来就报错,别"假装开始录制"。
+    // (Rust 版同口径:`commands/native/recording.rs` 的 `start_recording`。)
+    std::unique_lock<std::mutex> lock(g_tapMutex);
+    bool settled = g_tapCv.wait_for(lock, std::chrono::seconds(3), [] {
+        return g_tapState != 0;
+    });
+    if (!settled) {
+        g_recording = false;
+        g_tapFailed = true;
+        return false;
+    }
+    return g_tapState == 1;
 }
 
 static void recordingStop() {
@@ -316,7 +409,15 @@ Napi::Value StartRecording(const Napi::CallbackInfo& info) {
         }
     }
 
-    recordingStart(rect, rectLen);
+    bool started = recordingStart(rect, rectLen);
+    // `recordingStart` 现在会等 tap 建好;建不起来时它已经把原因记在
+    // `g_tapFailed` 里。**如实报错**,不要返回 true 让界面显示「录制已开始」——
+    // 那就是静默失败(界面显示在录,其实一个点击都录不到)。
+    if (!started) {
+        Napi::Error::New(env, "事件监听建不起来(系统拒绝了监听请求)")
+            .ThrowAsJavaScriptException();
+        return env.Null();
+    }
     return Napi::Boolean::New(env, true);
 }
 
@@ -397,6 +498,41 @@ Napi::Value IsRecording(const Napi::CallbackInfo& info) {
 
 Napi::Value TapFailed(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(info.Env(), g_tapFailed.load());
+}
+
+// 记下「本 App 现在是不是前台」。
+//
+// 由主进程在窗口 focus / blur 时调用。排除判定要用它 ——
+// 只在自己是前台时,落在自己窗口上的点击才算「点自己身上」
+// (见 exclusion.h 的 `cncShouldExclude`)。
+Napi::Value SetWindowActive(const Napi::CallbackInfo& info) {
+    auto env = info.Env();
+    bool active = info.Length() >= 1 && info[0].ToBoolean().Value();
+    if (active) g_focusAtMs.store(steadyNowMs());
+    g_windowActive.store(active);
+    return Napi::Boolean::New(env, true);
+}
+
+// 因「落在这个窗口上」被丢掉的点击次数(诊断用)。
+//
+// 让「为什么少」**看得见**:界面上会显示这个数,用户能自己核对
+// 「我点的那些到底有多少被当成点自己身上丢掉了」。
+Napi::Value ExcludedClickCount(const Napi::CallbackInfo& info) {
+    return Napi::Number::New(info.Env(),
+                             static_cast<double>(g_excludedClicks.load()));
+}
+
+// 排除判定本身(导出来给 Node 用例直接验,不用装 App、不用辅助功能权限)。
+//
+// 参数:inRect(布尔)、active(布尔)、focusAgeMs(数字)。
+Napi::Value ShouldExclude(const Napi::CallbackInfo& info) {
+    auto env = info.Env();
+    bool inRect = info.Length() >= 1 && info[0].ToBoolean().Value();
+    bool active = info.Length() >= 2 && info[1].ToBoolean().Value();
+    double age = info.Length() >= 3
+                     ? info[2].As<Napi::Number>().DoubleValue()
+                     : std::numeric_limits<double>::infinity();
+    return Napi::Boolean::New(env, cncShouldExclude(inRect, active, age));
 }
 
 Napi::Value SendText(const Napi::CallbackInfo& info) {
@@ -512,13 +648,15 @@ Napi::Value SelectInputSource(const Napi::CallbackInfo& info) {
 
 // 自检:「点自己界面上的按钮,会不会被记成一次点击」。
 //
-// 做的是一组**对照**,同一个位置、同一个合成点击,只换排除矩形:
+// 做的是一组**对照**,同一个位置、同一个合成点击,只换**排除矩形**和**前台状态**:
 // ① 把排除矩形**关掉** → 这个点击**应该**被记下来
 //    (证明事件监听确实收到了合成点击;没收到 = 这次测不了,不是"通过");
-// ② 把排除矩形设成**传入的窗口范围** → 这个点击**不应该**被记下来。
+// ② 排除矩形 = 传入的窗口范围,**并且我们假装是前台** → 这个点击**不应该**被记下来;
+// ③ 排除矩形 = 同一个窗口范围,但**我们不是前台**(点在别的 App 上) → 这个点击
+//    **应该**被记下来 —— **这条就是 2026-10-26「点多次只录上两个」的判据**。
 //
 // 参数:info[0] = [l, t, r, b](窗口范围),info[1] = [x, y](点击位置)。
-// 返回: { control, excluded, posted, conclusive }
+// 返回: { control, excluded, background, posted, conclusive }
 Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
     auto env = info.Env();
     if (info.Length() < 2 || !info[0].IsArray() || !info[1].IsArray()) {
@@ -577,13 +715,15 @@ Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
     clearClicks();
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    // ② 实验组:排除矩形 = 窗口范围
+    // ② 实验组:排除矩形 = 窗口范围,**并且我们是前台**(点自己界面上的按钮)
     {
         std::lock_guard<std::mutex> lock(g_excludeMutex);
         g_excludeRect = CGRectMake(winRect[0], winRect[1],
                                    winRect[2] - winRect[0], winRect[3] - winRect[1]);
         g_hasExclude = true;
     }
+    g_windowActive.store(true);
+    g_focusAtMs.store(steadyNowMs());
     recordingStart(winRect, 4);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     bool posted2 = postClick();
@@ -591,11 +731,29 @@ Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
     int excluded = countClicks();
     recordingStop();
     clearClicks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // ③ 对照组:同一个窗口范围,但**我们不是前台**(点在别的 App 上)
+    //    → **应该**被记下来。这一条直接验「点多次只录上两个」是否修好了。
+    g_windowActive.store(false);
+    g_focusAtMs.store(-1.0);
+    recordingStart(winRect, 4);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    bool posted3 = postClick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    int background = countClicks();
+    recordingStop();
+    clearClicks();
+
+    // 自检是「一次性诊断」,别把前台状态留在假的上面 —— 还原成真实值。
+    g_windowActive.store(false);
+    g_focusAtMs.store(-1.0);
 
     Napi::Object out = Napi::Object::New(env);
     out.Set("control", Napi::Number::New(env, control));
     out.Set("excluded", Napi::Number::New(env, excluded));
-    out.Set("posted", Napi::Boolean::New(env, posted1 && posted2));
+    out.Set("background", Napi::Number::New(env, background));
+    out.Set("posted", Napi::Boolean::New(env, posted1 && posted2 && posted3));
     out.Set("conclusive", Napi::Boolean::New(env, control > 0));
     Napi::Array rectOut = Napi::Array::New(env, 4);
     for (uint32_t i = 0; i < 4; i++) rectOut.Set(i, Napi::Number::New(env, winRect[i]));
@@ -682,6 +840,12 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         Napi::Function::New(env, IsRecording));
     exports.Set("tapFailed",
         Napi::Function::New(env, TapFailed));
+    exports.Set("setWindowActive",
+        Napi::Function::New(env, SetWindowActive));
+    exports.Set("excludedClickCount",
+        Napi::Function::New(env, ExcludedClickCount));
+    exports.Set("shouldExclude",
+        Napi::Function::New(env, ShouldExclude));
     exports.Set("sendText",
         Napi::Function::New(env, SendText));
     exports.Set("sendKey",

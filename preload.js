@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('cnc', {
   removeRecordingClick(index) { return ipcRenderer.invoke('native:removeRecordingClick', index); },
   isRecording() { return ipcRenderer.invoke('native:isRecording'); },
   tapFailed() { return ipcRenderer.invoke('native:tapFailed'); },
+  excludedClickCount() { return ipcRenderer.invoke('native:excludedClickCount'); },
 
   // File management
   listFiles() { return ipcRenderer.invoke('file:listFiles'); },
