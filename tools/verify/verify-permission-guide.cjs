@@ -74,6 +74,15 @@
  *      另外「返回」文字的右缘必须与正文列的右缘对齐(不许跑到卡片外),
  *      标题与正文必须**在同一列**。
  *
+ * 再后来(还是 2026-10-26)用户判定:「拒绝和同意的按钮应该也向上留白啊」。
+ * 量出来确实不对称 —— 分隔线**下面**到正文首段是 25px,
+ * 而分隔线**上面**到按钮只有 17px;按钮底离卡片下边缘更只有 **1px**
+ * (直接压在卡片边框上)。于是补了 1 条判据(⑱):
+ *
+ *   ⑱ **操作栏上下都要有留白**:分隔线到操作栏内容 ≥ 24px、
+ *      操作栏内容到卡片下边缘 ≥ 24px,而且这两侧与正文末段那侧**对称**
+ *      (一条分隔线,上下一样宽)。
+ *
  * 前端是打桩跑的(`window.cnc` 整个替换掉),所以这条用例不碰真系统设置、
  * 不碰真 Safari —— 它只验**界面行为**。
  */
@@ -450,6 +459,63 @@ const HORIZONTAL_INSET = (testid) => {
 };
 
 /**
+ * 判据 ⑱ 的探针:**操作栏上下各自的留白**。
+ *
+ * 用户口径(2026-10-26):「拒绝和同意的按钮应该也向上留白啊」。
+ *
+ * 量之前先看旧实现是什么样(真实窗口 520×640):
+ *
+ * | 量 | 旧值 | 问题 |
+ * | --- | --- | --- |
+ * | 分隔线 → 按钮顶 | **17px** | 比分隔线**下面**到正文首段(25px)窄一大截 ⇒ 挤 |
+ * | 按钮底 → 卡片下边缘 | **1px** | 按钮直接压在卡片边框上,一点气都没有 |
+ *
+ * 所以这条判据盯三件事:
+ *   · `footerTop`    —— 分隔线到操作栏内容(协议页是那排按钮)要 ≥ 24px;
+ *   · `footerBottom` —— 操作栏内容到卡片下边缘要 ≥ 24px;
+ *   · `symmetry`     —— 操作栏**上**的留白与正文末段到分隔线的留白要一样
+ *                        (一条分隔线,上下一样宽)。
+ *
+ * 为什么用「内容」而不是「按钮」:指引页的操作栏里没有按钮,是一段提示文字。
+ * 两页都是「footer 的第一个子元素」⇒ 一条判据管两页。
+ */
+const FOOTER_PADDING = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  if (!root) return null;
+  const card = root.closest('.rounded-4xl');
+  const footer = root.querySelector(`[data-testid="${testid}-footer"]`);
+  const body = root.querySelector('.overflow-y-auto');
+  if (!card || !footer || !body) return null;
+  const content = footer.firstElementChild;
+  if (!content) return null;
+  const fb = footer.getBoundingClientRect();
+  const cb = card.getBoundingClientRect();
+  const kb = content.getBoundingClientRect();
+  const bodyBottomPad = parseFloat(getComputedStyle(body).paddingBottom) || 0;
+  const footerTop = kb.top - fb.top;
+  const r1 = (v) => Math.round(v);
+  return {
+    footerTop: r1(footerTop),
+    footerBottom: r1(cb.bottom - kb.bottom),
+    bodyBottomPad: r1(bodyBottomPad),
+    symmetry: r1(Math.abs(footerTop - bodyBottomPad)),
+  };
+};
+
+/**
+ * 判据 ⑱ 的断言(两页共用一份)。
+ */
+function assertFooterPadding(ins, label) {
+  assert.ok(ins, `量不到${label}的操作栏留白`);
+  assert.ok(ins.footerTop >= 24,
+    `${label}的分隔线到操作栏内容只有 ${ins.footerTop}px —— 按钮上方太挤(用户口径:「拒绝和同意的按钮应该也向上留白啊」)`);
+  assert.ok(ins.footerBottom >= 24,
+    `${label}的操作栏内容离卡片下边缘只有 ${ins.footerBottom}px —— 按钮直接压在卡片边上`);
+  assert.ok(ins.symmetry <= 2,
+    `${label}的分隔线上下不一样宽(线上 ${ins.footerTop}px / 线下 ${ins.bodyBottomPad}px)—— 一条线应该上下对称`);
+}
+
+/**
  * 判据 ⑰ 的断言(两页共用一份)。
  *
  * 规则只写成「谁比谁大 / 谁比谁小」,不写死具体页面的数字 ——
@@ -601,6 +667,14 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
     // ⇒ 外层 `px-8` 被跳过,标题离卡片左边只剩 1px、「返回」跑到卡片外面。
     assertHorizontalInset(
       await page.evaluate(HORIZONTAL_INSET, 'permission-guide'),
+      '指引页'
+    );
+
+    // ── 判据 ⑱:操作栏内容上下都要有留白,且与正文末段那侧对称 ──
+    // 旧实现:分隔线到按钮顶只有 17px(比分隔线下面到正文首段的 25px 窄一大截),
+    // 按钮底离卡片下边缘只有 1px(直接压在卡片边框上)。
+    assertFooterPadding(
+      await page.evaluate(FOOTER_PADDING, 'permission-guide'),
       '指引页'
     );
 
@@ -775,6 +849,14 @@ test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走�
     // ── 判据 ⑰:左右留白(两边都够远 + 左右对称) ──
     assertHorizontalInset(
       await page.evaluate(HORIZONTAL_INSET, 'user-agreement'),
+      '协议页'
+    );
+
+    // ── 判据 ⑱:操作栏内容上下都要有留白,且与正文末段那侧对称 ──
+    // 用户口径:「拒绝和同意的按钮应该也向上留白啊」
+    // 旧实现:分隔线到按钮顶只有 17px、按钮底离卡片下边缘只有 1px。
+    assertFooterPadding(
+      await page.evaluate(FOOTER_PADDING, 'user-agreement'),
       '协议页'
     );
 
