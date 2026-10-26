@@ -145,3 +145,23 @@ test('原生模块真的用的是那个头文件(不许自己抄一份判定)', 
     'main.mm 没有调用 cncShouldExclude —— 判定可能已经和用例跑的不是同一份'
   );
 });
+
+test('自检跑完必须把前台状态还原(不能留在假的上面)', () => {
+  const src = fs.readFileSync(MAIN_SRC, 'utf8');
+  assert.match(
+    src,
+    /savedWindowActive/,
+    'main.mm 里找不到自检时保存的前台状态 —— 自检可能把状态留在假的上面'
+  );
+  assert.match(
+    src,
+    /g_windowActive\.store\(\s*savedWindowActive\s*\)/,
+    '自检结束时没有把前台状态还原 —— 自检一跑,这个 App 就以为自己不是前台,' +
+      '后面点「结束」按钮会被记成一次外部点击'
+  );
+  assert.match(
+    src,
+    /g_focusAtMs\.store\(\s*savedFocusAtMs\s*\)/,
+    '自检结束时没有把「上次成为前台的时刻」还原'
+  );
+});

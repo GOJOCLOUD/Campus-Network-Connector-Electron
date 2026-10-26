@@ -117,6 +117,16 @@ static double focusAgeMs() {
     return steadyNowMs() - at;
 }
 
+/// 距上次成为前台过了多久(毫秒);**-1 = 从来没在前台过**。
+///
+/// 给诊断用:真机上看到 -1 就说明「窗口 focus 事件」压根没推到原生层
+/// (接线断了),不是判定逻辑的问题。
+static double lastFocusAgeMs() {
+    double at = g_focusAtMs.load();
+    if (at < 0) return -1.0;
+    return steadyNowMs() - at;
+}
+
 // ── Event Tap Callback ───────────────────────────────────────────────────
 
 static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
@@ -522,6 +532,19 @@ Napi::Value ExcludedClickCount(const Napi::CallbackInfo& info) {
                              static_cast<double>(g_excludedClicks.load()));
 }
 
+// 本 App 现在是不是前台(诊断用)。
+Napi::Value WindowActive(const Napi::CallbackInfo& info) {
+    return Napi::Boolean::New(info.Env(), g_windowActive.load());
+}
+
+// 距上次成为前台过了多久(毫秒);**-1 = 从来没在前台过**(诊断用)。
+//
+// 真机上看到 -1 ⇒ 「窗口 focus 事件」压根没推到原生层(接线断了),
+// 不是排除判定的问题。
+Napi::Value FocusAgeMs(const Napi::CallbackInfo& info) {
+    return Napi::Number::New(info.Env(), lastFocusAgeMs());
+}
+
 // 排除判定本身(导出来给 Node 用例直接验,不用装 App、不用辅助功能权限)。
 //
 // 参数:inRect(布尔)、active(布尔)、focusAgeMs(数字)。
@@ -701,6 +724,15 @@ Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
         g_clicks.clear();
     };
 
+    // 先记下**真实**的前台状态 —— 自检接下来要摆弄它,
+    // 不先存下来的话,输出里看到的就是自检摆出来的假值。
+    //
+    // `focusAgeMs` = -1 表示「从来没在前台过」⇒ **窗口 focus 事件没推到原生层**
+    // (接线断了),跟排除判定本身无关。
+    const bool savedWindowActive = g_windowActive.load();
+    const double savedFocusAtMs = g_focusAtMs.load();
+    const double realFocusAgeMs = lastFocusAgeMs();
+
     // ① 对照组:不排除
     {
         std::lock_guard<std::mutex> lock(g_excludeMutex);
@@ -745,9 +777,12 @@ Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
     recordingStop();
     clearClicks();
 
-    // 自检是「一次性诊断」,别把前台状态留在假的上面 —— 还原成真实值。
-    g_windowActive.store(false);
-    g_focusAtMs.store(-1.0);
+    // 自检是「一次性诊断」,别把前台状态留在假的上面 —— **还原成真实值**。
+    //
+    // 不还原的话:自检一跑,这个 App 就以为自己**不是前台**、而且**从来没在前台过**
+    // ⇒ 后面录制时点「结束」按钮**不会**被排除 ⇒ 被记成一次外部点击。
+    g_windowActive.store(savedWindowActive);
+    g_focusAtMs.store(savedFocusAtMs);
 
     Napi::Object out = Napi::Object::New(env);
     out.Set("control", Napi::Number::New(env, control));
@@ -755,6 +790,10 @@ Napi::Value DiagnoseExclusion(const Napi::CallbackInfo& info) {
     out.Set("background", Napi::Number::New(env, background));
     out.Set("posted", Napi::Boolean::New(env, posted1 && posted2 && posted3));
     out.Set("conclusive", Napi::Boolean::New(env, control > 0));
+    // 真机上的接线状态(在自检摆弄之前取的)
+    out.Set("windowActive", Napi::Boolean::New(env, savedWindowActive));
+    out.Set("focusAgeMs", Napi::Number::New(env, realFocusAgeMs));
+    out.Set("wiringOk", Napi::Boolean::New(env, realFocusAgeMs >= 0.0));
     Napi::Array rectOut = Napi::Array::New(env, 4);
     for (uint32_t i = 0; i < 4; i++) rectOut.Set(i, Napi::Number::New(env, winRect[i]));
     Napi::Array ptOut = Napi::Array::New(env, 2);
@@ -844,6 +883,10 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         Napi::Function::New(env, SetWindowActive));
     exports.Set("excludedClickCount",
         Napi::Function::New(env, ExcludedClickCount));
+    exports.Set("windowActive",
+        Napi::Function::New(env, WindowActive));
+    exports.Set("focusAgeMs",
+        Napi::Function::New(env, FocusAgeMs));
     exports.Set("shouldExclude",
         Napi::Function::New(env, ShouldExclude));
     exports.Set("sendText",
