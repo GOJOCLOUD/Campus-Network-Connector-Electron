@@ -21,13 +21,14 @@
  * (由 App.jsx 通过 Stepper 的 `contentOverride` 传进来),
  * 和别的步骤长得一样,看完点「返回」就回到原来的那一屏。
  *
- * ## 布局(2026-10-26 用户口径:「我怀疑连接的地方也一样」)
+ * ## 排版节奏(2026-10-26 用户口径:「丑死了,你不会留白吗?」)
  *
- * 「用户协议布局很烂」时一起查了这里 —— **同病**:
- * 标题栏跟着正文滚走(滚到一半「返回」就没了)、
- * 外层内容区自己也在滚(两条滚动条)。
- * 所以两页**共用** `components/DocPanel.jsx` 的三段式外壳:
- * 标题栏固定 / 正文可滚(唯一可滚的地方)/ 操作栏固定。
+ * 和用户协议**同一套规矩**(两边都遵守「节 > 段 > 行」):
+ *
+ *   · 块与块之间 20px;块内「去哪���开 / 为什么需要」两组之间 16px;
+ *   · 小标签(12px)与它下面的内容之间 8px —— 标签是**路标**,不是正文;
+ *   · 正文 13px / 行高 1.75,块标题 14px 加粗 —— 标题比正文大一号;
+ *   · 块内左右各 16px、上下各 12~16px,不把字贴到边框上。
  *
  * ## 事实依据（逐条可核，不是推断）
  *
@@ -81,7 +82,7 @@ export default function PermissionGuide({
     <button
       type="button"
       onClick={onClick}
-      className="mt-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium py-1.5 px-3 rounded transition active:scale-95"
+      className="mt-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium py-2 px-3.5 rounded-lg transition active:scale-95"
     >
       {label}
     </button>
@@ -104,22 +105,22 @@ export default function PermissionGuide({
     <DocPanel
       testId="permission-guide"
       title="权限指引"
-      subtitle="下面按功能列出「需要哪个授权、去哪儿开、不开会怎样」。这些都是一次性的开关，开过之后长期有效，不用每次都设。"
+      subtitle="下面按功能列出「需要哪个授权、去哪儿开、不开会怎样」。这些都是一次性的开关,开过之后长期有效,不用每次都设。"
       onClose={onClose}
       footer={
-        <p className="text-xs text-gray-500 leading-relaxed">
-          本软件<span className="font-medium text-gray-900">不会</span>替你修改系统的隐私设置，上面的按钮只是把你送到对应的设置页。
+        <p className="text-xs text-gray-500 leading-[1.7]">
+          本软件<span className="font-medium text-gray-900">不会</span>替你修改系统的隐私设置,上面的按钮只是把你送到对应的设置页。
           浏览器只支持 <span className="font-medium text-gray-900">Safari</span>。
         </p>
       }
     >
-      <div className="space-y-3">
+      <div className="space-y-5">
         {/* ① 辅助功能 */}
-        <section className="rounded-lg border border-gray-200 overflow-hidden">
-          <div className="flex items-start justify-between gap-3 px-3 py-2 bg-gray-50">
+        <section className="rounded-xl border border-gray-200 overflow-hidden">
+          <div className="flex items-start justify-between gap-3 px-4 py-3 bg-gray-50">
             <div>
-              <div className="text-sm font-semibold text-gray-900">辅助功能</div>
-              <div className="text-xs text-gray-600 mt-0.5">
+              <div data-testid="guide-block-title" className="text-[14px] font-semibold text-gray-900">辅助功能</div>
+              <div className="text-xs text-gray-600 mt-1.5 leading-[1.6]">
                 覆盖：{needsAcc.join(' · ')}
               </div>
             </div>
@@ -127,19 +128,19 @@ export default function PermissionGuide({
               {statusText}
             </span>
           </div>
-          <div className="px-3 py-2.5 space-y-2">
+          <div data-testid="guide-block-body" className="px-4 py-4 space-y-4">
             <div>
-              <div className="text-xs font-medium text-gray-500">去哪儿开</div>
-              <div className="text-sm text-gray-800">
+              <div className="text-xs font-medium text-gray-500 mb-2">去哪儿开</div>
+              <div className="text-[13px] text-gray-800 leading-[1.75]">
                 系统设置 → 隐私与安全性 → 辅助功能 → 把「模拟输入」加进去并勾上
               </div>
               {openButton('打开系统设置', onOpenAccessibilitySettings)}
             </div>
             <div>
-              <div className="text-xs font-medium text-gray-500">为什么需要</div>
-              <div className="text-sm text-gray-700">
-                这些功能靠<span className="font-medium text-gray-900">合成点击 / 合成按键</span>动作。没有这个授权时，
-                macOS 会把事件<span className="font-medium text-gray-900">静默丢弃</span> —— 命令返回成功，屏幕上却什么都没发生，
+              <div className="text-xs font-medium text-gray-500 mb-2">为什么需要</div>
+              <div className="text-[13px] text-gray-700 leading-[1.75]">
+                这些功能靠<span className="font-medium text-gray-900">合成点击 / 合成按键</span>动作。没有这个授权时,
+                macOS 会把事件<span className="font-medium text-gray-900">静默丢弃</span> —— 命令返回成功,屏幕上却什么都没发生,
                 看起来就像「软件坏了」。改完请<span className="font-medium text-gray-900">重开本软件</span>再试。
               </div>
             </div>
@@ -147,52 +148,52 @@ export default function PermissionGuide({
         </section>
 
         {/* ② Safari 复制修复需要的两个开关 */}
-        <section className="rounded-lg border border-gray-200 overflow-hidden">
-          <div className="px-3 py-2 bg-gray-50">
-            <div className="text-sm font-semibold text-gray-900">
+        <section className="rounded-xl border border-gray-200 overflow-hidden">
+          <div className="px-4 py-3 bg-gray-50">
+            <div data-testid="guide-block-title" className="text-[14px] font-semibold text-gray-900">
               Safari 复制修复（浏览器字体纠正 · 密文还原）
             </div>
-            <div className="text-xs text-gray-600 mt-0.5">
+            <div className="text-xs text-gray-600 mt-1.5 leading-[1.6]">
               这个功能要<span className="font-medium text-gray-900">两个</span>开关都打开
             </div>
           </div>
 
-          <div className="px-3 py-2.5 space-y-3">
-            <div className="border-l-2 border-gray-200 pl-3 space-y-1.5">
-              <div className="text-sm font-medium text-gray-900">① macOS 的「自动化」授权</div>
+          <div data-testid="guide-block-body" className="px-4 py-4 space-y-5">
+            <div className="border-l-2 border-gray-200 pl-4 space-y-3">
+              <div className="text-[13px] font-medium text-gray-900">① macOS 的「自动化」授权</div>
               <div>
-                <div className="text-xs font-medium text-gray-500">去哪儿开</div>
-                <div className="text-sm text-gray-800">
+                <div className="text-xs font-medium text-gray-500 mb-2">去哪儿开</div>
+                <div className="text-[13px] text-gray-800 leading-[1.75]">
                   系统设置 → 隐私与安全性 → 自动化 → 打开「模拟输入」下面的 Safari
                 </div>
                 {openButton('打开系统设置', onOpenAutomationSettings)}
               </div>
               <div>
-                <div className="text-xs font-medium text-gray-500">为什么需要</div>
-                <div className="text-sm text-gray-700">
+                <div className="text-xs font-medium text-gray-500 mb-2">为什么需要</div>
+                <div className="text-[13px] text-gray-700 leading-[1.75]">
                   本软件要通过 Apple Events 让 Safari 执行页面脚本。
-                  macOS 第一次会弹窗要授权，点「允许」即可；没授权时注入会直接失败。
+                  macOS 第一次会弹窗要授权,点「允许」即可;没授权时注入会直接失败。
                 </div>
               </div>
             </div>
 
-            <div className="border-l-2 border-gray-200 pl-3 space-y-1.5">
-              <div className="text-sm font-medium text-gray-900">
+            <div className="border-l-2 border-gray-200 pl-4 space-y-3">
+              <div className="text-[13px] font-medium text-gray-900">
                 ② Safari 的「允许来自 Apple Events 的 JavaScript」
               </div>
               <div>
-                <div className="text-xs font-medium text-gray-500">去哪儿开</div>
-                <div className="text-sm text-gray-800">
+                <div className="text-xs font-medium text-gray-500 mb-2">去哪儿开</div>
+                <div className="text-[13px] text-gray-800 leading-[1.75]">
                   Safari → 设置 → 高级 → 勾选「显示网页开发者功能」
                   → 菜单栏「开发」→ 勾选「允许来自 Apple Events 的 JavaScript」
                 </div>
                 {openButton('打开 Safari（照上面四步点）', onOpenSafari)}
               </div>
               <div>
-                <div className="text-xs font-medium text-gray-500">为什么需要</div>
-                <div className="text-sm text-gray-700">
-                  Safari 默认<span className="font-medium text-gray-900">禁止外部进程执行页面 JavaScript</span>，而字体还原必须读页面里的
-                  字形和作用域 —— 这一步绕不过去。这个开关<span className="font-medium text-gray-900">只能你自己勾</span>，
+                <div className="text-xs font-medium text-gray-500 mb-2">为什么需要</div>
+                <div className="text-[13px] text-gray-700 leading-[1.75]">
+                  Safari 默认<span className="font-medium text-gray-900">禁止外部进程执行页面 JavaScript</span>,而字体还原必须读页面里的
+                  字形和作用域 —— 这一步绕不过去。这个开关<span className="font-medium text-gray-900">只能你自己勾</span>,
                   本软件不会替你改系统的安全设置。没开时复制出来仍然是密文。
                 </div>
               </div>
@@ -201,18 +202,18 @@ export default function PermissionGuide({
         </section>
 
         {/* ③ 不需要授权的 */}
-        <section className="rounded-lg border border-gray-200 overflow-hidden">
-          <div className="px-3 py-2 bg-gray-50">
-            <div className="text-sm font-semibold text-gray-900">
+        <section className="rounded-xl border border-gray-200 overflow-hidden">
+          <div className="px-4 py-3 bg-gray-50">
+            <div data-testid="guide-block-title" className="text-[14px] font-semibold text-gray-900">
               这些<span className="font-medium text-gray-900">不需要</span>任何授权
             </div>
           </div>
-          <div className="px-3 py-2.5">
-            <div className="text-sm text-gray-800">
+          <div data-testid="guide-block-body" className="px-4 py-4">
+            <div className="text-[13px] text-gray-800 leading-[1.75]">
               {noNeedsAcc.join(' · ')}
             </div>
-            <div className="text-xs text-gray-600 mt-1">
-              它们不通过合成事件，也不经过 Safari，系统不会向你索要权限。
+            <div className="text-xs text-gray-600 mt-2 leading-[1.6]">
+              它们不通过合成事件,也不经过 Safari,系统不会向你索要权限。
             </div>
           </div>
         </section>

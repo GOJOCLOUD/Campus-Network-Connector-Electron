@@ -45,6 +45,18 @@
  *      而且还在视口里(不是被长文顶到屏幕外);
  *   ⑬ 试用期显示成「7 天」,不是「604800s」。
  *
+ * 再后来(还是 2026-10-26)用户判定:「丑死了,你不会留白吗?」——
+ * 布局虽然不再是 markdown 纯文本了,但**还是一堵字墙**:
+ * 章节标题和正文**同一个字号**(只靠加粗区分)、节与节之间 16px、段与段之间 8px、
+ * 标题栏贴着正文。于是补了 3 条判据(⑭～⑯),盯的是**层级**而不是具体数字:
+ *
+ *   ⑭ **字号层级**:标题的字号必须**严格大于**正文
+ *      (内容区里带直接文字的元素的最大字号 = 正文,标题本身排除在外);
+ *   ⑮ **间距层级**:外层的间距必须**大于**内层的间距
+ *      (协议:节 > 段 > 列表项;指引:块 > 块内的组)—— 留白要分出层级,
+ *      不是「到处多留一点」;
+ *   ⑯ **头尾留白**:标题栏↔正文、正文↔操作栏 的间距都 ≥ 24px(不贴边)。
+ *
  * 前端是打桩跑的(`window.cnc` 整个替换掉),所以这条用例不碰真系统设置、
  * 不碰真 Safari —— 它只验**界面行为**。
  */
@@ -223,6 +235,7 @@ const SCROLL_STRUCTURE = (testid) => {
     const b = el.getBoundingClientRect();
     return { top: Math.round(b.top), bottom: Math.round(b.bottom) };
   };
+  const pad = (el, k) => (el ? parseFloat(getComputedStyle(el)[k]) : 0);
   return {
     viewportH: window.innerHeight,
     wrapperOverflowY: wrapper ? getComputedStyle(wrapper).overflowY : null,
@@ -231,6 +244,14 @@ const SCROLL_STRUCTURE = (testid) => {
     bodyScrolls: scrolls(body),
     bodyScrollHeight: body ? body.scrollHeight : 0,
     bodyClientHeight: body ? body.clientHeight : 0,
+    // 判据 ⑯:标题栏↔正文、正文↔操作栏 的留白。
+    // 元素 rect 量不到**内边距**,所以这里量 padding(视觉上的那一圈空)。
+    headerToBody: headerEl && body
+      ? Math.round(pad(headerEl, 'paddingBottom') + pad(body, 'paddingTop'))
+      : null,
+    bodyToFooter: body && footerEl
+      ? Math.round(pad(body, 'paddingBottom') + pad(footerEl, 'paddingTop'))
+      : null,
     header: rect(headerEl),
     footer: rect(footerEl),
     footerButtons: footerEl
@@ -249,6 +270,97 @@ const SCROLL_BODY_TO_END = (testid) => {
   if (!body) return false;
   body.scrollTop = body.scrollHeight;
   return true;
+};
+
+/**
+ * 判据 ⑭ 的探针:**字号阶梯**。
+ *
+ * 规则只有一条:**标题的字号必须严格大于正文**。
+ *
+ * 为什么要盯这个:上一版协议正文与章节标题**都是 14px**,只靠加粗区分 ——
+ * 用户判定「丑死了,你不会留白吗?」,根子就在这里:没有层级,就是一堵字墙。
+ *
+ * 比法:内容区里所有**带直接文字**的元素,取**最大**的字号当「正文」;
+ * 标题本身(协议的 `<h4>`、指引页的块标题)**排除在外** ——
+ * 否则标题自己会把自己「比下去」。
+ */
+const TYPE_SCALE = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  if (!root) return null;
+  const body = root.querySelector('.overflow-y-auto');
+  if (!body) return null;
+  const fs = (el) => parseFloat(getComputedStyle(el).fontSize);
+  const headings = [...root.querySelectorAll('h4, [data-testid="guide-block-title"]')];
+  const head = headings.length ? fs(headings[0]) : null;
+  let bodyMax = null;
+  for (const el of body.querySelectorAll('*')) {
+    if (headings.some((h) => h === el || h.contains(el))) continue;
+    const hasText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    if (!hasText) continue;
+    const v = fs(el);
+    if (bodyMax === null || v > bodyMax) bodyMax = v;
+  }
+  return { head, bodyMax, headingCount: headings.length };
+};
+
+/**
+ * 判据 ⑮ 的探针:**间距阶梯**。
+ *
+ * 规则:**外层的间距必须大于内层的间距**(节 > 段 > 行 / 块 > 组)。
+ *
+ * 为什么要盯这个:「留白」不是「到处多留一点」,而是**有层级**的 ——
+ * 读者要靠间距判断「这里换了一节」。三档间距一旦拉平成一样,
+ * 整篇就又退回成一堵字墙。
+ *
+ * 协议页取三档(节 / 段 / 列表项),指引页取两档(块 / 块内的组)。
+ */
+const SPACING_SCALE = (testid) => {
+  const root = document.querySelector(`[data-testid="${testid}"]`);
+  if (!root) return null;
+  const body = root.querySelector('.overflow-y-auto');
+  if (!body) return null;
+  const rect = (el) => el.getBoundingClientRect();
+  const visible = (el) => rect(el).height > 0;
+  const minGap = (els) => {
+    const gaps = [];
+    for (let i = 1; i < els.length; i++) {
+      if (!visible(els[i - 1]) || !visible(els[i])) continue;
+      gaps.push(Math.round(rect(els[i]).top - rect(els[i - 1]).bottom));
+    }
+    return gaps.length ? Math.min(...gaps) : null;
+  };
+
+  const blocks = [...root.querySelectorAll('section')].filter(visible);
+  const l1 = minGap(blocks);
+
+  if (root.querySelector('h4')) {
+    // 协议页:节 > 段 > 列表项
+    const paras = [];
+    for (const sec of blocks) {
+      const g = minGap([...sec.querySelectorAll('p')].filter(visible));
+      if (g !== null) paras.push(g);
+    }
+    const items = [];
+    for (const ul of root.querySelectorAll('ul')) {
+      const g = minGap([...ul.querySelectorAll('li')].filter(visible));
+      if (g !== null) items.push(g);
+    }
+    return {
+      kind: '节 > 段 > 列表项',
+      l1, l2: paras.length ? Math.min(...paras) : null,
+      l3: items.length ? Math.min(...items) : null,
+    };
+  }
+
+  // 指引页:块 > 块内的组
+  const groups = [];
+  for (const blk of blocks) {
+    const bodyEl = blk.querySelector('[data-testid="guide-block-body"]');
+    if (!bodyEl) continue;
+    const g = minGap([...bodyEl.children].filter(visible));
+    if (g !== null) groups.push(g);
+  }
+  return { kind: '块 > 块内的组', l1, l2: groups.length ? Math.min(...groups) : null, l3: null };
 };
 
 async function openApp(browser, base, snapshot) {
@@ -341,6 +453,26 @@ test('权限指引:小问号进指引页,第 4 页不再有权限路径明文', 
       `外层步骤内容区不该自己滚(现在 overflowY=${guideScroll.wrapperOverflowY})—— 两页共用三段式外壳,滚动只在正文里`);
     assert.equal(guideScroll.bodyScrolls, true,
       `正文区必须自己滚(overflowY=${guideScroll.bodyOverflowY}, scrollHeight=${guideScroll.bodyScrollHeight}, clientHeight=${guideScroll.bodyClientHeight})—— 长文得有地方放`);
+
+    // ── 判据 ⑭:指引页也必须有**字号层级**(块标题比块内正文大) ──
+    const guideType = await page.evaluate(TYPE_SCALE, 'permission-guide');
+    assert.ok(guideType, '量不到指引页的字号');
+    assert.ok(guideType.head > guideType.bodyMax,
+      `指引页的块标题必须比块内正文大(现在 ${guideType.head}px vs 正文 ${guideType.bodyMax}px)—— 标题和正文一样大就是一堵字墙`);
+
+    // ── 判据 ⑮:指引页的间距也必须有层级(块与块 > 块内的组) ──
+    const guideSpacing = await page.evaluate(SPACING_SCALE, 'permission-guide');
+    assert.ok(guideSpacing, '量不到指引页的间距');
+    assert.ok(guideSpacing.l1 !== null && guideSpacing.l2 !== null,
+      `量不到指引页的间距层级(${JSON.stringify(guideSpacing)})`);
+    assert.ok(guideSpacing.l1 > guideSpacing.l2,
+      `指引页「块与块」的间距(${guideSpacing.l1}px)必须大于「块内的组」(${guideSpacing.l2}px)—— 留白要分出层级,不是到处一样多`);
+
+    // ── 判据 ⑯:标题栏↔正文、正文↔操作栏 都得有留白(不贴边) ──
+    assert.ok(guideScroll.headerToBody >= 24,
+      `标题栏和正文之间太挤了(只有 ${guideScroll.headerToBody}px)—— 用户口径:「你不会留白吗?」`);
+    assert.ok(guideScroll.bodyToFooter >= 24,
+      `正文和操作栏之间太挤了(只有 ${guideScroll.bodyToFooter}px)`);
 
     // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
     const beforeScroll = guideScroll;
@@ -477,6 +609,25 @@ test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走�
     assert.ok(/试用时长：\s*7\s*天/.test(agreement), '试用期没写成「7 天」');
     assert.ok(!agreement.includes('604800'), '协议里还在写「604800s」这种秒数');
 
+    // ── 判据 ⑭:协议必须有**字号层级**(章节标题比正文大) ──
+    // 上一版章节标题和正文都是 14px,只靠加粗区分 ⇒ 用户判「丑死了」。
+    const agreeType = await page.evaluate(TYPE_SCALE, 'user-agreement');
+    assert.ok(agreeType, '量不到协议的字号');
+    assert.ok(agreeType.head > agreeType.bodyMax,
+      `协议章节标题必须比正文大(现在 ${agreeType.head}px vs 正文 ${agreeType.bodyMax}px)—— 标题和正文一样大就是一堵字墙`);
+
+    // ── 判据 ⑮:协议的间距也必须有层级(节 > 段 > 列表项) ──
+    const agreeSpacing = await page.evaluate(SPACING_SCALE, 'user-agreement');
+    assert.ok(agreeSpacing, '量不到协议的间距');
+    assert.ok(agreeSpacing.l1 !== null && agreeSpacing.l2 !== null,
+      `量不到协议的间距层级(${JSON.stringify(agreeSpacing)})`);
+    assert.ok(agreeSpacing.l1 > agreeSpacing.l2,
+      `协议「节与节」的间距(${agreeSpacing.l1}px)必须大于「段与段」(${agreeSpacing.l2}px)—— 留白要分出层级,不是到处一样多`);
+    if (agreeSpacing.l3 !== null) {
+      assert.ok(agreeSpacing.l2 > agreeSpacing.l3,
+        `协议「段与段」的间距(${agreeSpacing.l2}px)必须大于「列表项之间」(${agreeSpacing.l3}px)`);
+    }
+
     // ── 判据 ⑪:协议页**只有一条滚动条**(外层不滚,正文自己滚) ──
     const agreeScroll = await page.evaluate(SCROLL_STRUCTURE, 'user-agreement');
     assert.ok(agreeScroll, '量不到协议页的滚动结构');
@@ -484,6 +635,12 @@ test('用户协议:组件内呈现(不是黑底弹窗),「我同意」真的走�
       `外层步骤内容区不该自己滚(现在 overflowY=${agreeScroll.wrapperOverflowY})—— 滚动只在正文里`);
     assert.equal(agreeScroll.bodyScrolls, true,
       `正文区必须自己滚(overflowY=${agreeScroll.bodyOverflowY}, scrollHeight=${agreeScroll.bodyScrollHeight}, clientHeight=${agreeScroll.bodyClientHeight})`);
+
+    // ── 判据 ⑯:标题栏↔正文、正文↔操作栏 都得有留白(不贴边) ──
+    assert.ok(agreeScroll.headerToBody >= 24,
+      `标题栏和正文之间太挤了(只有 ${agreeScroll.headerToBody}px)—— 用户口径:「你不会留白吗?」`);
+    assert.ok(agreeScroll.bodyToFooter >= 24,
+      `正文和操作栏之间太挤了(只有 ${agreeScroll.bodyToFooter}px)`);
 
     // ── 判据 ⑫:标题栏与操作栏**固定**(正文滚到底后位置不动、仍在视口内) ──
     const beforeScroll = agreeScroll;
