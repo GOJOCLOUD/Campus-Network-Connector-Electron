@@ -7,6 +7,8 @@ const { execFileSync } = require('child_process');
 const nacl = require('tweetnacl');
 // 快捷键的 latch 状态机(纯函数,能单独测 —— 见 tools/verify/verify-shortcut-latch.cjs)
 const { createShortcutLatch } = require('./shortcut-latch.cjs');
+// 全局热键的**归属仲裁**(纯函数,能单独测 —— 见 tools/verify/verify-shortcut-keys.cjs)
+const { parseLstart, decideHotkeyOwner } = require('./shortcut-ownership.cjs');
 
 // ── Native addon（按平台加载）──
 // macOS   → mac-coregraphics（CoreGraphics：模拟点击 / 输入 / 输入源 / 录制）
@@ -836,11 +838,15 @@ ipcMain.handle('native:getStatus', async () => ({
   //
   // 排查「按了快捷键没反应」时按这个顺序看:
   // ① ctrlS / ctrlD —— 热键**注册**成功没有(被别的 App 抢走就是 false);
+  //    shortcutOwner —— 全局热键归谁:'self' = 本版本;'other-edition' = 另一个版本
+  //    在跑,本版本**主动让出**(macOS 允许多个 App 登记同一个全局热键
+  //    ⇒ 两个版本会同时响应 ⇒ 双回放)。
   // ② latchAvailable / controlWatcherRunning —— Control 只读观察器在不在跑
   //    (不在跑 ⇒ latch 根本解不开,按住 Ctrl 连按会连着触发);
   // ③ latchArmed —— 当前是不是武装的(锁着就触发不了)。
   shortcutCtrlS: shortcutStatus.ctrlS,
   shortcutCtrlD: shortcutStatus.ctrlD,
+  shortcutOwner: shortcutStatus.owner,
   latchAvailable: shortcutStatus.latchAvailable,
   latchArmed: shortcutStatus.latchArmed,
   controlWatcherRunning: shortcutStatus.controlWatcherRunning,
@@ -1212,6 +1218,8 @@ function requestAccessibilityIfNeeded() {
  * 看 Control 只读观察器在不在跑,latchArmed 看当前能不能触发。
  */
 const shortcutStatus = {
+  /** 全局热键归谁:'self' = 本版本;'other-edition' = 另一个版本在跑,本版本让出 */
+  owner: 'self',
   /** ⌃S(默认执行 = 回放)注册成功没有 */
   ctrlS: false,
   /** ⌃D(剪贴板直输)注册成功没有 */
@@ -1223,6 +1231,97 @@ const shortcutStatus = {
   /** Control 观察器在不在跑 */
   controlWatcherRunning: false,
 };
+
+/**
+ * 另一个版本(Tauri)的进程 id。
+ *
+ * @returns {number|null|undefined} `null` = 没在跑;`undefined` = **查不了**
+ *
+ * ## 为什么要在意
+ *
+ * macOS 允许**多个 App 登记同一个全局热键**(Carbon `RegisterEventHotKey`
+ * 的文档:「The same hot key can, however, be registered by multiple
+ * applications.」)⇒ 两个版本同时登记 ⌃S / ⌃D ⇒ **两个都会触发**:
+ * 「默认执行」回放两遍、「剪贴板直入」敲两遍。
+ *
+ * ⇒ 同一台机器上两个版本同时跑时,**只能有一个拥有全局热键**。
+ *
+ * ## 怎么查
+ *
+ * 按**进程名**查:Tauri 版的可执行文件叫 `simuinput-tauri`,
+ * 与本版(`模拟输入`)**不会互相误命中**。
+ *
+ * `pgrep` 退出码:0 = 匹配到了;1 = 没有匹配(没在跑);2/3 = 出错 ⇒ **查不了**。
+ */
+function otherEditionPid() {
+  try {
+    const out = execFileSync('/usr/bin/pgrep', ['-f', 'simuinput-tauri'], { encoding: 'utf8' });
+    const pids = out
+      .trim()
+      .split('\n')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    return pids.length ? pids[0] : null;
+  } catch (e) {
+    return e.status === 1 ? null : undefined;
+  }
+}
+
+/**
+ * 某个进程的**启动时刻**(`ps -o lstart=`)。
+ *
+ * ## 为什么是 `lstart` 而不是 `etime`
+ *
+ * `etime`(运行时长)是**活的** —— 每秒跳一次。两个版本各自读「我和对方」,
+ * 两次读到的值可能差一秒 ⇒ **算出来的结论可能不一致** ⇒
+ * 有一瞬间两边都以为该自己拥有 ⇒ 双回放。
+ *
+ * `lstart` 是**死的** —— 启动时刻一辈子不变 ⇒ 两个版本读到的是**同一组数**
+ * ⇒ 结论**必然一致** ⇒ 同一时刻有且只有一个拥有者。
+ *
+ * **越小 = 起得越早。** 查不到 ⇒ `-1`。
+ */
+function processStartKey(pid) {
+  try {
+    const out = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+    }).trim();
+    const key = parseLstart(out);
+    return key === null ? -1 : key;
+  } catch (e) {
+    return -1;
+  }
+}
+
+/**
+ * 本版本**该不该拥有**全局热键。
+ *
+ * ## 规则
+ *
+ * 同一台机器上两个版本同时跑时,**起得更早的那个拥有**:
+ * - 另一个版本没在跑 ⇒ 本版本拥有;
+ * - 两个都在跑 ⇒ **本版本启动得更早** ⇒ 本版本拥有;
+ * - 同一秒启动 ⇒ 按 pid 兜底(保证**有且只有一个**拥有者);
+ * - 查不了(进程查不到 / 启动时刻取不到)⇒ **让位** ——
+ *   宁可本版本不登记,也不要两个版本一起响应(双回放比「没反应」严重得多)。
+ *
+ * ## 为什么要比「起得更早」而不是「谁先看到对方」
+ *
+ * 「检测到对方在跑就让位」两边同时做 ⇒ **互相让位 ⇒ 谁都不拥有**
+ * (实测踩过:两个 App 都开着时快捷键全哑)。比启动时间才有**仲裁**:
+ * 同一时刻一定有一个更早 ⇒ 一定有且只有一个拥有者。
+ *
+ * ## 判定本身在 `shortcut-ownership.cjs`(纯函数,能单独测)
+ */
+function shouldOwnHotkeys() {
+  const other = otherEditionPid();
+  if (other === null) return true; // 另一个版本没在跑 ⇒ 本版本拥有
+  if (other === undefined) return false; // 查不了 ⇒ 保守让位
+  const mine = processStartKey(process.pid);
+  const theirs = processStartKey(other);
+  if (mine < 0 || theirs < 0) return false; // 取不到启动时刻 ⇒ 保守让位
+  return decideHotkeyOwner(mine, theirs, process.pid, other);
+}
 
 function registerShortcuts() {
   // 快捷键:**⌃S** = 默认执行(回放)、**⌃D** = 读剪贴板并键入。
@@ -1286,7 +1385,30 @@ function registerShortcuts() {
     fn().catch(e => console.error(`[shortcut] ${name} failed`, e));
   };
 
-  const ok1 = globalShortcut.register('Ctrl+S', fire(triggerDefaultExecute, 'default execute'));
+  hotkeyFire = fire;
+  shortcutStatus.latchAvailable = canLatch;
+  shortcutStatus.latchArmed = latch.isArmed();
+  shortcutStatus.controlWatcherRunning = canLatch;
+
+  // 第一次按「谁起得更早」决定所有权;之后每 3 秒重查一次 ——
+  // 两个版本都在跑时,「起得更早的那个」拥有;
+  // **一方退出后,另一方在 3 秒内自动接管**(不用重开 App)。
+  syncHotkeyOwnership();
+  setInterval(syncHotkeyOwnership, HOTKEY_OWNERSHIP_POLL_MS);
+}
+
+/** 登记回调的入口(由 `registerShortcuts` 建好,给 `registerHotkeys` 用)。 */
+let hotkeyFire = null;
+/** 当前是不是**登记着**全局热键。 */
+let hotkeysRegistered = false;
+
+/** 每隔多久重查一次全局热键的所有权(毫秒)。 */
+const HOTKEY_OWNERSHIP_POLL_MS = 3000;
+
+/** 登记全局热键(拿到所有权时)。 */
+function registerHotkeys() {
+  if (!hotkeyFire) return;
+  const ok1 = globalShortcut.register('Ctrl+S', hotkeyFire(triggerDefaultExecute, 'default execute'));
   // 剪贴板直输:macOS 这边多一步「切到 ASCII 输入源」(拼音键入需要),
   // Windows 没有「输入源」这个概念 ⇒ 那边靠 WM_CHAR 直接送字符。
   // ⇒ **两个平台都注册 ⌃D**,「切输入源」那一步是 macOS 专有(ADR-0012 平台必需差异)。
@@ -1296,16 +1418,39 @@ function registerShortcuts() {
   // (⌃D 在普通软件里常常是「**退出软件**」那一族动作(菜单加速键),
   //  但那是**别人 App 内部**的快捷键,不占系统全局热键表 ⇒ 各走各的,不打架。)
   const ok2 = process.platform === 'darwin'
-    ? globalShortcut.register('Ctrl+D', fire(triggerPinyinFromClipboard, 'pinyin'))
+    ? globalShortcut.register('Ctrl+D', hotkeyFire(triggerPinyinFromClipboard, 'pinyin'))
     : null;
 
   shortcutStatus.ctrlS = ok1 === true;
   shortcutStatus.ctrlD = ok2 === true;
-  shortcutStatus.latchAvailable = canLatch;
-  shortcutStatus.latchArmed = latch.isArmed();
-  shortcutStatus.controlWatcherRunning = canLatch;
+  console.log(`[shortcut] Ctrl+S=${ok1} Ctrl+D=${ok2} latch=${shortcutStatus.latchAvailable}`);
+}
 
-  console.log(`[shortcut] Ctrl+S=${ok1} Ctrl+D=${ok2} latch=${canLatch}`);
+/** 注销全局热键(让位时)。 */
+function unregisterHotkeys() {
+  globalShortcut.unregister('Ctrl+S');
+  globalShortcut.unregister('Ctrl+D');
+  shortcutStatus.ctrlS = false;
+  shortcutStatus.ctrlD = false;
+}
+
+/**
+ * 按「谁起得更早」同步全局热键的所有权。
+ *
+ * 同一时刻**一定只有一个拥有者** —— 这靠 `shouldOwnHotkeys()` 的仲裁
+ * (比进程启动时间),不靠「谁先看到对方」(那样两边会互相让位 ⇒ 谁都不拥有)。
+ */
+function syncHotkeyOwnership() {
+  const own = shouldOwnHotkeys();
+  shortcutStatus.owner = own ? 'self' : 'other-edition';
+  if (own && !hotkeysRegistered) {
+    registerHotkeys();
+    hotkeysRegistered = true;
+  } else if (!own && hotkeysRegistered) {
+    unregisterHotkeys();
+    hotkeysRegistered = false;
+    console.warn('[shortcut] 另一个版本起得更早 ⇒ 本版本让出全局热键');
+  }
 }
 
 // ── App Lifecycle ──

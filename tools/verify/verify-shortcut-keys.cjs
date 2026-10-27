@@ -133,3 +133,148 @@ test('启动日志那一行写的是 Ctrl+D', () => {
     '启动日志里的键位不是 Ctrl+D —— 故障排查文档按这行写'
   );
 });
+
+test('全局热键的归属有仲裁(否则两个版本会同时响应)', () => {
+  // macOS 允许多个 App 登记同一个全局热键(Carbon `RegisterEventHotKey` 的文档:
+  //「The same hot key can, however, be registered by multiple applications.」)
+  // ⇒ 两个版本都登记 ⌃S / ⌃D ⇒ **两个都会触发**
+  // ⇒ 「默认执行」回放两遍(往用户屏幕上点两遍)、「剪贴板直入」敲两遍。
+  //
+  // ⇒ 规则:**起得更早的那个拥有**。
+  // ⚠️ 不能只做「检测到对方在跑就让位」—— 两边同时做会**互相让位**
+  // ⇒ 谁都不拥有(实测踩过:两个 App 都开着时快捷键全哑)。
+  // ⇒ 必须有**仲裁**:比进程启动时间(`ps -o etime=`),谁更早谁拥有。
+  assert.match(
+    mainJs,
+    /function shouldOwnHotkeys\(\)/,
+    '没有归属判定 —— 两个版本会同时响应 ⌃S / ⌃D'
+  );
+  assert.match(
+    mainJs,
+    /function otherEditionPid\(\)/,
+    '没有「另一个版本的进程 id」的检测'
+  );
+  // 检测按**进程名**查 Tauri 版(与本版的进程名不会互相误命中)。
+  assert.match(
+    mainJs,
+    /pgrep'\s*,\s*\['-f'\s*,\s*'simuinput-tauri'\]/,
+    "检测不是按 Tauri 版的进程名('simuinput-tauri')查的 —— 认错了对象"
+  );
+  // ⚠️ 方向**不能反**:`ps -o etime=` 是「越大 = 起得越早」,
+  // 而 `mine < theirs` 判成的是「**后**起的那个拥有」⇒ 与规则相反。
+  // ⇒ 这里不搜字符串,改成**真的跑一遍判定函数**(见下面那条用例)。
+  assert.match(
+    mainJs,
+    /decideHotkeyOwner\(mine, theirs, process\.pid, other\)/,
+    '归属判定没有走统一的判定函数 —— 方向对不对没人验得了'
+  );
+  // 拿到所有权 ⇒ 登记;让位 ⇒ 注销(不然旧的还留着)。
+  assert.match(
+    mainJs,
+    /function syncHotkeyOwnership\(\)/,
+    '没有同步归属的函数 —— 登记/注销不会跟着所有权走'
+  );
+  assert.match(
+    mainJs,
+    /own\s*&&\s*!hotkeysRegistered[\s\S]{0,200}?registerHotkeys\(\)/,
+    '拿到所有权时没有登记全局热键'
+  );
+  assert.match(
+    mainJs,
+    /!own\s*&&\s*hotkeysRegistered[\s\S]{0,200}?unregisterHotkeys\(\)/,
+    '让位时没有注销全局热键 —— 两个版本仍会同时响应'
+  );
+  // 要能自愈:一方退出后另一方自动接管 ⇒ 得定期重查。
+  assert.match(
+    mainJs,
+    /setInterval\(syncHotkeyOwnership/,
+    '没有定期重查归属 —— 一方退出后另一个不会接管(得重开 App)'
+  );
+});
+
+test('归属判定的「先后」方向不能反(反了就变成后起的那个拥有)', () => {
+  // ⚠️ 这一条是**真的踩过的坑**:第一版写的是 `mine < theirs`,
+  // 而 `ps -o etime=`(运行时长)是「越大 = 起得越早」⇒
+  // `mine < theirs` 判成的是「**后**起的那个拥有」,与规则相反。
+  //
+  // ⇒ 判据不能只是「搜到 `mine < theirs` 就当通过」(那等于把 bug 钉死)。
+  // ⇒ 这里**真的跑一遍判定函数**,拿具体数值验方向。
+  const { decideHotkeyOwner } = require(path.join(ROOT, 'shortcut-ownership.cjs'));
+
+  // `parseLstart` 产出的 key 是「年+月+日+时分秒」⇒ **越小 = 越早**。
+  const earlier = 20261027083840;
+  const later = 20261027083940;
+  assert.equal(
+    decideHotkeyOwner(earlier, later, 10, 20),
+    true,
+    '起得更早的那个没有拥有 —— 方向反了(后起的那个反而拥有 ⇒ 与规则相反)'
+  );
+  assert.equal(
+    decideHotkeyOwner(later, earlier, 10, 20),
+    false,
+    '起得更晚的那个仍然拥有 —— 方向反了'
+  );
+  // 同一秒启动 ⇒ 按 pid 兜底(小的赢)——
+  // 保证同一时刻**有且只有一个**拥有者(不会出现「都让 ⇒ 谁都不拥有」)。
+  assert.equal(decideHotkeyOwner(earlier, earlier, 10, 20), true, '同一秒时 pid 小的那个没有拥有');
+  assert.equal(decideHotkeyOwner(earlier, earlier, 20, 10), false, '同一秒时 pid 大的那个仍然拥有');
+});
+
+test('「谁起得更早」用绝对启动时刻(lstart),不能用运行时长(etime)', () => {
+  // `ps -o etime=` 是**活的** —— 每秒跳一次。两个版本各自读「我和对方」,
+  // 两次读到的值可能差一秒 ⇒ **算出来的结论可能不一致** ⇒
+  // 有一瞬间两边都以为该自己拥有 ⇒ 双回放。
+  //
+  // `ps -o lstart=` 是**死的**(启动时刻一辈子不变)⇒ 两个版本读到同一组数
+  // ⇒ 结论必然一致。
+  const { parseLstart } = require(path.join(ROOT, 'shortcut-ownership.cjs'));
+
+  assert.doesNotMatch(
+    mainJs,
+    /'etime='/,
+    "还在用 `ps -o etime=`(运行时长)—— 两次读到的值可能不同 ⇒ 结论可能不一致 ⇒ 会双响应"
+  );
+  assert.match(
+    mainJs,
+    /'lstart='/,
+    '没有用 `ps -o lstart=`(绝对启动时刻)—— 两次读到的值必然相同'
+  );
+  // 解析器:认得 macOS 上 `ps -o lstart=` 的真实格式。
+  assert.equal(parseLstart('Tue Oct 27 08:38:40 2026'), 20261027083840);
+  // 日期是个位数时 `ps` 会打成两个空格("Oct  6")⇒ 也要认得出。
+  assert.equal(parseLstart('Mon Oct  6 22:00:31 2026'), 20261006220031);
+  // 解析不了 ⇒ null(调用方据此**保守让位**),不能瞎猜一个值。
+  assert.equal(parseLstart('garbage'), null);
+  assert.equal(parseLstart(''), null);
+});
+
+test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', () => {
+  // 上面那些是「按格式写的样例」—— 这一条拿**本机真实输出**走一遍:
+  // 格式对不上(别的 macOS 版本、或字段变了)会当场暴露,而不是等出事。
+  const { execFileSync } = require('node:child_process');
+  const { parseLstart } = require(path.join(ROOT, 'shortcut-ownership.cjs'));
+
+  const raw = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(process.pid)], {
+    encoding: 'utf8',
+  }).trim();
+  const key = parseLstart(raw);
+  assert.ok(
+    typeof key === 'number' && key > 0,
+    `解析不了本机 \`ps -o lstart=\` 的输出:${JSON.stringify(raw)}`
+  );
+  // 解析出来的必须是**过去的时刻**(不是未来、也不是 1970)。
+  const now = new Date();
+  const parsed = new Date(
+    Math.floor(key / 10000000000),
+    Math.floor((key % 10000000000) / 100000000) - 1,
+    Math.floor((key % 100000000) / 1000000),
+    Math.floor((key % 1000000) / 10000),
+    Math.floor((key % 10000) / 100),
+    key % 100
+  );
+  assert.ok(parsed.getTime() <= now.getTime(), '解析出来的启动时刻在未来 —— 解析错了');
+  assert.ok(
+    now.getTime() - parsed.getTime() < 86400_000,
+    '解析出来的启动时刻超过一天 —— 解析错了'
+  );
+});
