@@ -610,19 +610,24 @@ Napi::Value ShouldExclude(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(env, cncShouldExclude(inRect, active, age));
 }
 
-// 逐字键入时**每个字之间的间隔**(毫秒)。
+// 逐字键入:**每字之间不留间隔**(2026-10-30 用户口径)。
 //
-// ## 为什么必须有间隔
+// > 「为什么每个字的延迟都出现了?你要加上也是用加第一个字之前的间隔呀」
 //
-// 背靠背连发合成按键时,接收方 App 的事件队列会被**冲掉** ——
-// 表现是「命令返回成功、日志写着『已键入 N 个字符』,但屏幕上什么都没出现」。
+// ⇒ 延迟**只加在第一个字之前**(切到 ASCII 输入源后等 300ms;
+//   界面「开始输入」那条路径额外等 3 秒),
+//   **每字之间不再停顿** —— 整段应当一次性打完,不是一个字一个字慢慢冒。
+//
+// ## 为什么撤掉「每字 30ms」
+//
+// 这里原来有 `kKeyTypingIntervalMs = 30`,理由是「背靠背连发合成按键时,
+// 接收方 App 的事件队列会被冲掉」。⚠️ **那只是推断,从来没 A/B 证实过**;
+// 真机实测(2026-10-30)证明「⌃D 触发不了」的真因是**目标输入框没有键盘焦点**
+// —— 与间隔无关。
 //
 // ⚠️ **Tauri 版必须与本文件同口径**(那边是
-// `commands/native/macos.rs` 的 `KEY_TYPING_INTERVAL_MS`):
+// `commands/native/macos.rs` 的 `send_text`):
 // 两个版本是同一件工具,原生层虽各写各的,行为要一致 —— 见 ADR-0028 / ADR-0039。
-//
-// ⚠️ 这个值**不是**调优出来的,是「不丢事件」的底线;调小会开始丢字。
-constexpr int kKeyTypingIntervalMs = 30;
 
 Napi::Value SendText(const Napi::CallbackInfo& info) {
     auto env = info.Env();
@@ -648,8 +653,8 @@ Napi::Value SendText(const Napi::CallbackInfo& info) {
         CGEventKeyboardSetUnicodeString(up, 1, &ch);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(kKeyTypingIntervalMs));
+        // ⚠️ 这里**不要**加每字之间的停顿(2026-10-30 用户口径):
+        //    延迟只加在第一个字之前,每字之间应当背靠背发出去。
     }
 
     CFRelease(source);

@@ -292,24 +292,31 @@ test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', (t) => {
   );
 });
 
-test('逐字键入每字之间要有间隔(连发会被接收方丢事件)', () => {
-  // ⚠️ 2026-10-30 真的踩过:**Tauri 版漏了这一条**,于是把 66 个中文字符
-  // 背靠背连发(132 个事件、中间零间隔)⇒ 接收方 App 的事件队列被冲掉
-  // ⇒ **屏幕上什么都没出现**,而日志写着「已键入 66 个字符」
-  // (命令返回成功,事件被系统丢了)⇒ 用户看到的现象是「⌃D 触发不了」。
+test('逐字键入**每字之间不留间隔**(延迟只加在第一个字之前)', () => {
+  // 2026-10-30 用户口径:
+  // > 「为什么每个字的延迟都出现了?你要加上也是用加第一个字之前的间隔呀」
   //
-  // ⇒ 两个版本是同一件工具,原生层虽各写各的,**行为必须一致**。
-  // ⇒ 这一条把 Electron 侧的值钉住(30ms),Tauri 侧也有同名同值的判据。
-  assert.match(
-    mainMm,
-    /constexpr int kKeyTypingIntervalMs\s*=\s*30;/,
-    '没有把「每字间隔」提成常量,或者值不是 30 —— 与 Tauri 版不同口径'
-  );
-  // 间隔必须**真的用在 SendText 的循环里**(常量摆在那儿没用等于没有)。
+  // ⇒ 逐字键入**每字之间不要间隔**;延迟**只加在第一个字之前**
+  //   (切到 ASCII 输入源后等 300ms;界面「开始输入」那条路径额外等 3 秒)。
+  //
+  // ⚠️ 为什么撤回「每字 30ms」:那条「背靠背连发会被接收方丢事件」**从没 A/B 证实过**;
+  //   真机实测(2026-10-30)证明「⌃D 触发不了」的真因是**目标输入框没有键盘焦点**,
+  //   与间隔无关 ⇒ 那个间隔是**按推断**加的,现在按用户口径撤掉。
+  //
+  // ⚠️ 判据**限定在 SendText 的函数体里**:同一个文件别处(录制自检)本来就有
+  //   sleep_for,全文件搜会误命中 —— 判据要盯**变异点本身**。
   const sendText = mainMm.slice(mainMm.indexOf('Napi::Value SendText'));
+  const body = sendText.slice(0, sendText.indexOf('\n}'));
+  assert.doesNotMatch(
+    body,
+    /sleep_for\s*\(/,
+    'SendText 的循环里又有每字停顿了 —— 用户口径:延迟只加在第一个字之前'
+  );
+  // 「第一个字之前的间隔」必须还在:切完 ASCII 输入源等 300ms。
+  const pinyinType = mainJs.slice(mainJs.indexOf('async function pinyinType'));
   assert.match(
-    sendText.slice(0, sendText.indexOf('\n}')),
-    /sleep_for\([^)]*kKeyTypingIntervalMs[^)]*\)/,
-    'SendText 的循环里没有按 kKeyTypingIntervalMs 停顿 —— 连发会被接收方丢事件'
+    pinyinType.slice(0, pinyinType.indexOf('\n}')),
+    /await sleepMs\(300\)/,
+    '切到 ASCII 输入源之后的 300ms 等待没了 —— 那才是「第一个字之前的间隔」'
   );
 });
