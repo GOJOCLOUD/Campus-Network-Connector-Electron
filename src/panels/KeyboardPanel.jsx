@@ -67,6 +67,10 @@ export default function KeyboardPanel({
           </svg>
         </span>
       </div>
+      <p className="text-[12px] leading-relaxed text-gray-500 -mt-1 mb-2">
+        快捷键 <span className="font-medium text-gray-700">⌃D</span> 会把剪贴板内容键入到
+        <span className="font-medium text-gray-900">当前有焦点的输入框</span>：先点一下要输入的那个框，再按快捷键。
+      </p>
       <div className="flex items-center gap-2 flex-wrap">
         <button type="button" onClick={() => onPinyinInput(name || '')}
           className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-1.5 px-4 rounded-lg transition duration-300 shadow-md active:scale-95 transform">开始输入（3s 后键入）</button>
