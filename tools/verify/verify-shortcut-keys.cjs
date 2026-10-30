@@ -32,6 +32,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const mainJs = read('main.js');
+const mainMm = read('mac-coregraphics/src/main.mm');
 const appJsx = read('src/App.jsx');
 const guideJsx = read('src/panels/PermissionGuide.jsx');
 
@@ -248,15 +249,27 @@ test('「谁起得更早」用绝对启动时刻(lstart),不能用运行时长(e
   assert.equal(parseLstart(''), null);
 });
 
-test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', () => {
+test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', (t) => {
   // 上面那些是「按格式写的样例」—— 这一条拿**本机真实输出**走一遍:
   // 格式对不上(别的 macOS 版本、或字段变了)会当场暴露,而不是等出事。
   const { execFileSync } = require('node:child_process');
   const { parseLstart } = require(path.join(ROOT, 'shortcut-ownership.cjs'));
 
-  const raw = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(process.pid)], {
-    encoding: 'utf8',
-  }).trim();
+  let raw;
+  try {
+    raw = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(process.pid)], {
+      encoding: 'utf8',
+    }).trim();
+  } catch (e) {
+    // ⚠️ 有些环境(沙箱/权限闸)不让从 node 里起 `/bin/ps` ⇒ 这一条**没法做**。
+    // ⇒ **明着 skip**(不是悄悄算通过):报告里会显示 skipped + 原因。
+    // (App 本身不受影响 —— 它是在用户自己的会话里跑的。)
+    if (e && (e.code === 'EPERM' || e.code === 'EACCES')) {
+      t.skip(`本机不允许从 node 里起 /bin/ps(${e.code}),跳过「本机真实格式」这一核对`);
+      return;
+    }
+    throw e;
+  }
   const key = parseLstart(raw);
   assert.ok(
     typeof key === 'number' && key > 0,
@@ -276,5 +289,27 @@ test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', () => {
   assert.ok(
     now.getTime() - parsed.getTime() < 86400_000,
     '解析出来的启动时刻超过一天 —— 解析错了'
+  );
+});
+
+test('逐字键入每字之间要有间隔(连发会被接收方丢事件)', () => {
+  // ⚠️ 2026-10-30 真的踩过:**Tauri 版漏了这一条**,于是把 66 个中文字符
+  // 背靠背连发(132 个事件、中间零间隔)⇒ 接收方 App 的事件队列被冲掉
+  // ⇒ **屏幕上什么都没出现**,而日志写着「已键入 66 个字符」
+  // (命令返回成功,事件被系统丢了)⇒ 用户看到的现象是「⌃D 触发不了」。
+  //
+  // ⇒ 两个版本是同一件工具,原生层虽各写各的,**行为必须一致**。
+  // ⇒ 这一条把 Electron 侧的值钉住(30ms),Tauri 侧也有同名同值的判据。
+  assert.match(
+    mainMm,
+    /constexpr int kKeyTypingIntervalMs\s*=\s*30;/,
+    '没有把「每字间隔」提成常量,或者值不是 30 —— 与 Tauri 版不同口径'
+  );
+  // 间隔必须**真的用在 SendText 的循环里**(常量摆在那儿没用等于没有)。
+  const sendText = mainMm.slice(mainMm.indexOf('Napi::Value SendText'));
+  assert.match(
+    sendText.slice(0, sendText.indexOf('\n}')),
+    /sleep_for\([^)]*kKeyTypingIntervalMs[^)]*\)/,
+    'SendText 的循环里没有按 kKeyTypingIntervalMs 停顿 —— 连发会被接收方丢事件'
   );
 });

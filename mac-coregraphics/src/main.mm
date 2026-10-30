@@ -610,6 +610,20 @@ Napi::Value ShouldExclude(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(env, cncShouldExclude(inRect, active, age));
 }
 
+// 逐字键入时**每个字之间的间隔**(毫秒)。
+//
+// ## 为什么必须有间隔
+//
+// 背靠背连发合成按键时,接收方 App 的事件队列会被**冲掉** ——
+// 表现是「命令返回成功、日志写着『已键入 N 个字符』,但屏幕上什么都没出现」。
+//
+// ⚠️ **Tauri 版必须与本文件同口径**(那边是
+// `commands/native/macos.rs` 的 `KEY_TYPING_INTERVAL_MS`):
+// 两个版本是同一件工具,原生层虽各写各的,行为要一致 —— 见 ADR-0028 / ADR-0039。
+//
+// ⚠️ 这个值**不是**调优出来的,是「不丢事件」的底线;调小会开始丢字。
+constexpr int kKeyTypingIntervalMs = 30;
+
 Napi::Value SendText(const Napi::CallbackInfo& info) {
     auto env = info.Env();
     if (!requireAccessibility(env, "键入文本")) return env.Undefined();
@@ -635,7 +649,7 @@ Napi::Value SendText(const Napi::CallbackInfo& info) {
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::this_thread::sleep_for(std::chrono::milliseconds(kKeyTypingIntervalMs));
     }
 
     CFRelease(source);
