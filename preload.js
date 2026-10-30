@@ -22,7 +22,12 @@ contextBridge.exposeInMainWorld('cnc', {
   mouseGetPosition() { return ipcRenderer.invoke('native:mouseGetPosition'); },
 
   // Keyboard
-  sendText(text) { return ipcRenderer.invoke('native:sendText', text); },
+  // 每字间隔(毫秒):**0 = 整串一次发**;>0 = 逐字发。不传 ⇒ 后端默认 30。
+  sendText(text, intervalMs) {
+    const iv = Number(intervalMs);
+    const safe = Number.isFinite(iv) && iv >= 0 && iv <= 100 ? Math.floor(iv) : 30;
+    return ipcRenderer.invoke('native:sendText', String(text || ''), safe);
+  },
   sendKey(keyCode, flags) { return ipcRenderer.invoke('native:sendKey', keyCode, flags); },
 
   // Input source

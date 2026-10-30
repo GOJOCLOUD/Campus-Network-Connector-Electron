@@ -292,31 +292,79 @@ test('归属判定真的能读懂本机 `ps -o lstart=` 的输出', (t) => {
   );
 });
 
-test('逐字键入**每字之间不留间隔**(延迟只加在第一个字之前)', () => {
-  // 2026-10-30 用户口径:
-  // > 「为什么每个字的延迟都出现了?你要加上也是用加第一个字之前的间隔呀」
+test('逐字键入的间隔**可调**;0 = 整串一次发', () => {
+  // ⚠️ 2026-10-30 **用户实测**:间隔 0(背靠背连发)⇒ **接收方 App 把事件丢掉** ——
+  // 命中记录写着「已键入 28 个字符」,屏幕上一个字都没有。
+  // ⇒ 「每字 30ms」是**必需的**(不是调优出来的),但它太慢(84 字 ≈ 2.5 秒)。
+  // ⇒ 做法:间隔做成**可调**设置(`keyTypingIntervalMs`,默认 30 = 验证过能用的值);
+  //   并且 **0 = 整串用一次多字符事件发出** —— 接收方只收到少量事件 ⇒ 不会被冲掉,
+  //   也没有「一个字一个字慢慢冒」。
   //
-  // ⇒ 逐字键入**每字之间不要间隔**;延迟**只加在第一个字之前**
-  //   (切到 ASCII 输入源后等 300ms;界面「开始输入」那条路径额外等 3 秒)。
-  //
-  // ⚠️ 为什么撤回「每字 30ms」:那条「背靠背连发会被接收方丢事件」**从没 A/B 证实过**;
-  //   真机实测(2026-10-30)证明「⌃D 触发不了」的真因是**目标输入框没有键盘焦点**,
-  //   与间隔无关 ⇒ 那个间隔是**按推断**加的,现在按用户口径撤掉。
-  //
-  // ⚠️ 判据**限定在 SendText 的函数体里**:同一个文件别处(录制自检)本来就有
-  //   sleep_for,全文件搜会误命中 —— 判据要盯**变异点本身**。
+  // ⚠️ 判据限定在 **SendText 的函数体**里(同一文件别处本来就有 sleep_for,
+  //   全文件搜会误命中 —— 判据要盯变异点本身)。
   const sendText = mainMm.slice(mainMm.indexOf('Napi::Value SendText'));
   const body = sendText.slice(0, sendText.indexOf('\n}'));
-  assert.doesNotMatch(
-    body,
-    /sleep_for\s*\(/,
-    'SendText 的循环里又有每字停顿了 —— 用户口径:延迟只加在第一个字之前'
-  );
-  // 「第一个字之前的间隔」必须还在:切完 ASCII 输入源等 300ms。
-  const pinyinType = mainJs.slice(mainJs.indexOf('async function pinyinType'));
+  // ① 间隔是**参数**,不是写死的
   assert.match(
-    pinyinType.slice(0, pinyinType.indexOf('\n}')),
-    /await sleepMs\(300\)/,
-    '切到 ASCII 输入源之后的 300ms 等待没了 —— 那才是「第一个字之前的间隔」'
+    body,
+    /info\[1\][^;]*As<Napi::Number>\(\)\.Int32Value\(\)/,
+    'SendText 没有从参数读「每字间隔」—— 间隔必须可调'
+  );
+  // ② 默认值 30(那是实测能用的值;两仓必须同口径)
+  assert.match(
+    mainMm,
+    /constexpr int kKeyTypingDefaultIntervalMs\s*=\s*30;/,
+    '默认每字间隔不是 30 —— 与 Tauri 版不同口径'
+  );
+  // ②' 缺省 fallback 必须**用常量名** —— 写成字面量的话,
+  //     以后把常量改了这里不会跟着变(调不动间隔的暗坑)。
+  assert.match(
+    body,
+    /int intervalMs = kKeyTypingDefaultIntervalMs;/,
+    '缺省间隔写死了字面量 —— 改了常量不生效'
+  );
+  // ③ 间隔 > 0 时逐字停顿,用的就是**传进来的**间隔
+  assert.match(
+    body,
+    /sleep_for\(std::chrono::milliseconds\(intervalMs\)\)/,
+    '逐字停顿没有用传入的间隔 —— 间隔调不动'
+  );
+  // ④ 间隔 == 0 ⇒ 整串一次发(不是背靠背连发)
+  assert.match(
+    body,
+    /if \(intervalMs == 0\)/,
+    '没有「间隔 0 ⇒ 整串一次发」这条路 —— 0 会被背靠背连发发出去(接收方会丢)'
+  );
+  // 块大小两仓必须同口径(32)—— 太大收不进事件,太小就退化成"一个字一个字"
+  assert.match(
+    mainMm,
+    /constexpr int kKeyTypingBulkChunkUnits\s*=\s*32;/,
+    '整串一次发的块大小不是 32 —— 与 Tauri 版不同口径'
+  );
+  assert.match(
+    body,
+    /kKeyTypingBulkChunkUnits/,
+    '整串一次发没有分块 —— 长文本可能超事件容量'
+  );
+  // 代理对保护:emoji 被劈成半个字符是最典型的坏结果
+  // ⚠️ 判据匹配**代码形态**而不是字面量 —— 同一函数里那行注释
+  //   本来就写着「高代理(0xD800..=0xDBFF)不能落在块尾」,
+  //   搜 `/0xD800/` 会被注释误命中 ⇒ 把真正的保护删掉也照样绿。
+  assert.match(
+    body,
+    /last >= 0xD800 && last <= 0xDBFF/,
+    '分块没有保护代理对(高代理 0xD800..=0xDBFF)—— emoji 会被劈成半个字符'
+  );
+  // ⑤ 主进程从设置里读间隔,并在 ⌃D 路径上传下去
+  assert.match(
+    mainJs,
+    /let keyTypingIntervalMsSetting\s*=\s*30;/,
+    '主进程没有「每字间隔」这个设置 —— 间隔不可调'
+  );
+  assert.match(
+    mainJs,
+    /pinyinType\(t,\s*0,\s*!!autoSwitchImeSetting,\s*keyTypingIntervalMsSetting\)/,
+    '⌃D 路径没有把设置里的间隔传下去'
   );
 });
+

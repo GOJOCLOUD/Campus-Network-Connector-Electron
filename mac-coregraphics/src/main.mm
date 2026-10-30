@@ -610,57 +610,91 @@ Napi::Value ShouldExclude(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(env, cncShouldExclude(inRect, active, age));
 }
 
-// 逐字键入:**每字之间不留间隔**(2026-10-30 用户口径)。
+// 逐字键入的**每字间隔**(毫秒);**0 = 整串一次发**。
 //
-// > 「为什么每个字的延迟都出现了?你要加上也是用加第一个字之前的间隔呀」
+// ## 两种投递方式
 //
-// ⇒ 延迟**只加在第一个字之前**(切到 ASCII 输入源后等 300ms;
-//   界面「开始输入」那条路径额外等 3 秒),
-//   **每字之间不再停顿** —— 整段应当一次性打完,不是一个字一个字慢慢冒。
+// - `intervalMs > 0`:逐字发,每字之间停 `intervalMs` 毫秒。
+//   ⚠️ 间隔**不能是 0** —— 实测(2026-10-30):背靠背连发时接收方 App
+//   会把事件**丢掉**(命中记录写着「已键入 N 个字符」,屏幕上什么都没有)。
+//   ⇒ 0 不是「更快」,是「不生效」。
+// - `intervalMs == 0`:**整串一次发** —— 一个 keydown + 一个 keyup,
+//   unicode 字符串里带整段文本(按 32 个 UTF-16 单元分块,不拆散代理对)。
+//   接收方只收到**少量**事件 ⇒ 不会被冲掉,也没有「一个字一个字慢慢冒」。
 //
-// ## 为什么撤掉「每字 30ms」
-//
-// 这里原来有 `kKeyTypingIntervalMs = 30`,理由是「背靠背连发合成按键时,
-// 接收方 App 的事件队列会被冲掉」。⚠️ **那只是推断,从来没 A/B 证实过**;
-// 真机实测(2026-10-30)证明「⌃D 触发不了」的真因是**目标输入框没有键盘焦点**
-// —— 与间隔无关。
-//
-// ⚠️ **Tauri 版必须与本文件同口径**(那边是
-// `commands/native/macos.rs` 的 `send_text`):
-// 两个版本是同一件工具,原生层虽各写各的,行为要一致 —— 见 ADR-0028 / ADR-0039。
+// ⚠️ 两仓必须同口径(Electron 这里是 `SendText`,Tauri 是
+// `commands/native/macos.rs` 的 `send_text`)—— 见 ADR-0028 / ADR-0039。
+constexpr int kKeyTypingDefaultIntervalMs = 30;
+constexpr int kKeyTypingBulkChunkUnits = 32;
 
 Napi::Value SendText(const Napi::CallbackInfo& info) {
     auto env = info.Env();
     if (!requireAccessibility(env, "键入文本")) return env.Undefined();
     std::string text = info[0].As<Napi::String>().Utf8Value();
-    if (text.empty()) return Napi::Boolean::New(env, false);
+    if (text.empty()) return env.Undefined();
+
+    // 间隔:调用方没给就用默认(30ms)。0 = 整串一次发。
+    int intervalMs = kKeyTypingDefaultIntervalMs;
+    if (info.Length() >= 2 && info[1].IsNumber()) {
+        intervalMs = info[1].As<Napi::Number>().Int32Value();
+        if (intervalMs < 0) intervalMs = 0;
+    }
 
     CFStringRef cfStr = CFStringCreateWithCString(
         kCFAllocatorDefault, text.c_str(), kCFStringEncodingUTF8);
-    if (!cfStr) return Napi::Boolean::New(env, false);
+    if (!cfStr) return env.Undefined();
     CGEventSourceRef source =
         CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
 
     CFIndex length = CFStringGetLength(cfStr);
-    for (CFIndex i = 0; i < length; i++) {
-        UniChar ch = CFStringGetCharacterAtIndex(cfStr, i);
-        CGEventRef down = CGEventCreateKeyboardEvent(source, 0, true);
-        CGEventKeyboardSetUnicodeString(down, 1, &ch);
-        CGEventPost(kCGHIDEventTap, down);
-        CFRelease(down);
+    if (intervalMs == 0) {
+        // 整串一次发:unicode 字符串里带整段文本,按 32 个 UTF-16 单元分块,
+        // **不拆散代理对**(emoji 之类会被劈成两半的半个字符)。
+        std::vector<UniChar> buf((size_t)length);
+        CFStringGetCharacters(cfStr, CFRangeMake(0, length), buf.data());
+        CFIndex start = 0;
+        while (start < length) {
+            CFIndex end = start + kKeyTypingBulkChunkUnits;
+            if (end > length) end = length;
+            if (end < length) {
+                UniChar last = buf[(size_t)end - 1];
+                // 高代理(0xD800..0xDBFF)不能落在块尾,否则下一块从低代理开始
+                if (last >= 0xD800 && last <= 0xDBFF) end -= 1;
+            }
+            if (end <= start) end = start + 1;
+            CGEventRef down = CGEventCreateKeyboardEvent(source, 0, true);
+            CGEventKeyboardSetUnicodeString(down, (UniCharCount)(end - start), &buf[(size_t)start]);
+            CGEventPost(kCGHIDEventTap, down);
+            CFRelease(down);
 
-        CGEventRef up = CGEventCreateKeyboardEvent(source, 0, false);
-        CGEventKeyboardSetUnicodeString(up, 1, &ch);
-        CGEventPost(kCGHIDEventTap, up);
-        CFRelease(up);
-        // ⚠️ 这里**不要**加每字之间的停顿(2026-10-30 用户口径):
-        //    延迟只加在第一个字之前,每字之间应当背靠背发出去。
+            CGEventRef up = CGEventCreateKeyboardEvent(source, 0, false);
+            CGEventKeyboardSetUnicodeString(up, (UniCharCount)(end - start), &buf[(size_t)start]);
+            CGEventPost(kCGHIDEventTap, up);
+            CFRelease(up);
+            start = end;
+        }
+    } else {
+        for (CFIndex i = 0; i < length; i++) {
+            UniChar ch = CFStringGetCharacterAtIndex(cfStr, i);
+            CGEventRef down = CGEventCreateKeyboardEvent(source, 0, true);
+            CGEventKeyboardSetUnicodeString(down, 1, &ch);
+            CGEventPost(kCGHIDEventTap, down);
+            CFRelease(down);
+
+            CGEventRef up = CGEventCreateKeyboardEvent(source, 0, false);
+            CGEventKeyboardSetUnicodeString(up, 1, &ch);
+            CGEventPost(kCGHIDEventTap, up);
+            CFRelease(up);
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(intervalMs));
+        }
     }
 
     CFRelease(source);
     CFRelease(cfStr);
     return Napi::Boolean::New(env, true);
 }
+
 
 Napi::Value SendKey(const Napi::CallbackInfo& info) {
     auto env = info.Env();

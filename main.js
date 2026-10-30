@@ -93,6 +93,10 @@ let selectedJsonSetting = '';
 let pinyinTextSetting = '';
 let pinyinSourcesSetting = { button: 'textbox', shortcut: 'clipboard' };
 let autoSwitchImeSetting = true;
+// 逐字键入的每字间隔(毫秒);**0 = 整串一次发**。
+// ⚠️ 0 **不是**「更快」,是「不生效」:背靠背连发时接收方 App 会把事件丢掉
+// (2026-10-30 实测)。默认 30 —— 那是验证过能用的值。
+let keyTypingIntervalMsSetting = 30;
 let keepaliveEnabledSetting = true;
 // 各功能的设置（命名空间隔离）：features.<功能名>.<键>
 // 新增功能直接往自己的命名空间里写，互不干扰。
@@ -129,6 +133,10 @@ function loadSettings() {
       shortcut: src.shortcut === 'textbox' ? 'textbox' : 'clipboard',
     };
     autoSwitchImeSetting = typeof data.autoSwitchIme === 'boolean' ? data.autoSwitchIme : true;
+    // 每字间隔:只认 0..100 的整数,别的(字符串/负数/超大)一律回默认值 30
+    const iv = Number(data.keyTypingIntervalMs);
+    keyTypingIntervalMsSetting =
+      Number.isFinite(iv) && iv >= 0 && iv <= 100 ? Math.floor(iv) : 30;
     keepaliveEnabledSetting = typeof data.keepaliveEnabled === 'boolean' ? data.keepaliveEnabled : true;
     // 功能设置：优先用新的 features 命名空间；旧版扁平键自动迁移过来
     featureSettings = (data.features && typeof data.features === 'object') ? { ...data.features } : {};
@@ -152,6 +160,7 @@ function saveSettings() {
       pinyinText: pinyinTextSetting,
       pinyinSources: pinyinSourcesSetting,
       autoSwitchIme: autoSwitchImeSetting,
+      keyTypingIntervalMs: keyTypingIntervalMsSetting,
       keepaliveEnabled: keepaliveEnabledSetting,
       features: featureSettings,
     }, null, 2), 'utf-8');
@@ -648,7 +657,7 @@ async function playClicks(clicks, interval, inputs) {
   return { executed, skipped, rejected: false, error };
 }
 
-async function pinyinType(text, delaySeconds = 3, autoSwitchIme = false) {
+async function pinyinType(text, delaySeconds = 3, autoSwitchIme = false, intervalMs = 30) {
   if (text.length === 0) return;
 
   if (autoSwitchIme) {
@@ -664,7 +673,7 @@ async function pinyinType(text, delaySeconds = 3, autoSwitchIme = false) {
     await sleepMs(delaySeconds * 1000);
   }
 
-  nativeCall('sendText', text);
+  nativeCall('sendText', text, intervalMs);
 }
 
 // ── IPC Handlers ──
@@ -867,8 +876,10 @@ ipcMain.handle('native:mouseGetPosition', async () => {
 });
 
 // Send text
-ipcMain.handle('native:sendText', async (_e, text) => {
-  return nativeCall('sendText', String(text || ''));
+ipcMain.handle('native:sendText', async (_e, text, intervalMs) => {
+  const iv = Number(intervalMs);
+  const safe = Number.isFinite(iv) && iv >= 0 && iv <= 100 ? Math.floor(iv) : 30;
+  return nativeCall('sendText', String(text || ''), safe);
 });
 
 // Send key
@@ -1070,7 +1081,7 @@ ipcMain.handle('play:pinyinInput', async (_e, text, delaySeconds, autoSwitchIme)
   if (accessibilityBlocked()) {
     return { status: 'error', message: ACCESSIBILITY_HINT };
   }
-  pinyinType(text || '', delaySeconds, autoSwitchIme).catch(e => console.error('[pinyin] error:', e));
+  pinyinType(text || '', delaySeconds, autoSwitchIme, keyTypingIntervalMsSetting).catch(e => console.error('[pinyin] error:', e));
   return { status: 'success', message: `将在 ${delaySeconds || 3} 秒后开始输入` };
 });
 
@@ -1183,7 +1194,7 @@ async function triggerPinyinFromClipboard() {
   const t = (source === 'textbox' ? pinyinTextSetting : clipboard.readText() || '').trim();
   if (!t) return;
 
-  await pinyinType(t, 0, !!autoSwitchImeSetting);
+  await pinyinType(t, 0, !!autoSwitchImeSetting, keyTypingIntervalMsSetting);
 }
 
 // 启动时主动**索要**「辅助功能」权限。
