@@ -189,21 +189,64 @@ static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
 static std::atomic<bool> g_controlDown{false};
 static std::atomic<bool> g_controlWatchRunning{false};
 static std::atomic<bool> g_controlTapReady{false};
+/// 这一只 tap 被系统关掉了(超时 / 用户输入)—— 观察线程要**重建**它。
+static std::atomic<bool> g_controlTapDisabled{false};
+/// tap 被关掉过几次(诊断用:>0 说明观察源出过事)。
+static std::atomic<long> g_controlTapDisableCount{0};
+/// 最近一次收到 Control 边沿的时刻(毫秒,steady_clock)。
+static std::atomic<double> g_controlLastEdgeAtMs{0};
+/// 观察器一共收到过几个 `flagsChanged` 事件(诊断用)。
+///
+/// 这一栏能一眼分清两种「观察器收不到东西」:
+/// - `flagsSeen` 一直是 0 ⇒ tap **根本没收到事件**(被系统关掉了/安全输入中);
+/// - `flagsSeen` 在涨但没有边沿 ⇒ 收到了,但**状态没变化**(边沿检测的问题)。
+static std::atomic<long> g_controlFlagsSeen{0};
 static std::mutex g_controlTsfnMutex;
 static Napi::ThreadSafeFunction g_controlTsfn = nullptr;
+
+/// 当前**物理** Control 键是不是按着。
+///
+/// ## 为什么用 `kCGEventSourceStateHIDSystemState`(硬件状态)
+///
+/// 不是 `kCGEventSourceStateCombinedSessionState`(会话合并状态):
+/// 后者会把**别的 App 合成的**修饰键也算进去(我们自己回放时就在合成按键),
+/// 那会让「Control 没按着」这个判断**永远不成立** ⇒ 兜底解锁形同虚设。
+///
+/// ## 为什么需要它
+///
+/// 事件边沿(tap)会**丢**:
+/// - 系统把 tap 关掉(超时 / 用户输入)—— 那一刻之后的边沿都没了;
+/// - tap 重建窗口内发生的按键收不到;
+/// - 安全输入(session 级 tap 收不到事件)期间一个事件都没有。
+///
+/// 而 latch 的解锁**只有**这一条路 ⇒ 丢一次 ⇒ 快捷键**永久失灵**
+/// (2026-11-02 实测事故:⌃D 连着命中 14 次之后再按就没反应了,
+///  `diag.json` 里 `tap.alive=true` 但 `latchArmed=false`)。
+///
+/// 这一路是**直接问系统「现在按着没有」**,不依赖任何事件 ⇒ 丢不了。
+static bool controlKeyHeldPhysically() {
+    CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    return (flags & kCGEventFlagMaskControl) != 0;
+}
 
 static CGEventRef controlTapCallback(CGEventTapProxy, CGEventType type,
                                       CGEventRef event, void*) {
     if (type == kCGEventTapDisabledByTimeout ||
         type == kCGEventTapDisabledByUserInput) {
-        g_controlWatchRunning = false;
+        // ⚠️ **不要**在这里把 `g_controlWatchRunning` 置 false ——
+        // 那样整条观察线程就退出了,之后**再也不会有 Control 的边沿**,
+        // latch 永远解不开 ⇒ 快捷键彻底失灵。
+        // 这里只标记「**这一只** tap 完了」,外层循环会**重建**它。
+        g_controlTapDisabled = true;
         return nullptr;
     }
     if (type == kCGEventFlagsChanged) {
+        g_controlFlagsSeen.fetch_add(1);
         bool ctrlDown = (CGEventGetFlags(event) & kCGEventFlagMaskControl) != 0;
         bool before = g_controlDown.load();
         if (ctrlDown != before) {
             g_controlDown.store(ctrlDown);
+            g_controlLastEdgeAtMs.store(steadyNowMs());
             Napi::ThreadSafeFunction tsfn = nullptr;
             {
                 std::lock_guard<std::mutex> lock(g_controlTsfnMutex);
@@ -228,36 +271,62 @@ static CGEventRef controlTapCallback(CGEventTapProxy, CGEventType type,
     return event;
 }
 
+/// 观察线程:建 tap → 跑 → tap 被关掉了就**重建** → 再跑 ……
+///
+/// ## 为什么要有「重建」
+///
+/// 旧版只建一次 tap:系统把它关掉(超时 / 用户输入)之后,
+/// 线程直接退出 ⇒ **再也不会有 Control 的边沿** ⇒ latch 永远解不开。
+/// 2026-11-02 实测事故就是这个形态(观察器还"活着",但一个边沿都收不到)。
 static void controlWatchThreadFunc() {
-    CFMachPortRef tap = CGEventTapCreate(
-        kCGSessionEventTap,
-        kCGHeadInsertEventTap,
-        kCGEventTapOptionListenOnly,
-        CGEventMaskBit(kCGEventFlagsChanged),
-        controlTapCallback,
-        nullptr);
-
-    if (!tap) {
-        g_controlTapReady = false;
-        g_controlWatchRunning = false;
-        return;
-    }
-
-    auto rls = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
     CFRunLoopRef rl = CFRunLoopGetCurrent();
-    CFRunLoopAddSource(rl, rls, kCFRunLoopCommonModes);
-    CGEventTapEnable(tap, true);
-    g_controlTapReady = true;
 
     while (g_controlWatchRunning.load()) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
-    }
+        g_controlTapDisabled = false;
 
-    CFRunLoopRemoveSource(rl, rls, kCFRunLoopCommonModes);
-    CFMachPortInvalidate(tap);
-    CFRelease(tap);
-    CFRelease(rls);
-    g_controlTapReady = false;
+        CFMachPortRef tap = CGEventTapCreate(
+            kCGSessionEventTap,
+            kCGHeadInsertEventTap,
+            kCGEventTapOptionListenOnly,
+            CGEventMaskBit(kCGEventFlagsChanged),
+            controlTapCallback,
+            nullptr);
+
+        if (!tap) {
+            g_controlTapReady = false;
+            g_controlWatchRunning = false;
+            return;
+        }
+
+        auto rls = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+        CFRunLoopAddSource(rl, rls, kCFRunLoopCommonModes);
+        CGEventTapEnable(tap, true);
+        g_controlTapReady = true;
+
+        // 重建 tap 后,基线要按**物理状态**校正 ——
+        // 重建窗口内发生的按键我们没收到,原来的基线可能已经不准了
+        // (最坏:把「Control 还按着」记成了「没按着」⇒ 后面那一下真正的
+        // 「松开」会被当成「没变化」丢掉 ⇒ latch 卡在锁着 ⇒ 快捷键失灵)。
+        g_controlDown.store(controlKeyHeldPhysically());
+
+        while (g_controlWatchRunning.load() && !g_controlTapDisabled.load()) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+        }
+
+        CFRunLoopRemoveSource(rl, rls, kCFRunLoopCommonModes);
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+        CFRelease(rls);
+        g_controlTapReady = false;
+        // 计数放在**重建**这一侧(而不是 tap 回调里)——
+        // 「被关掉过几次」要跟「重建过几次」是同一个数,
+        // 模拟关掉(`simulateControlTapDisable`)走的也是这条路径。
+        g_controlTapDisableCount.fetch_add(1);
+
+        if (!g_controlWatchRunning.load()) break;
+        // 歇一下再重建 —— 系统可能还在关 tap 的收尾阶段。
+        usleep(200000);
+    }
 }
 
 // ── Recording Thread ────────────────────────────────────────────────────
@@ -938,6 +1007,49 @@ Napi::Value WatchControlKey(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(env, g_controlTapReady.load());
 }
 
+/// 当前**物理** Control 键是不是按着。
+///
+/// 用途:给 latch 的解锁加一路**兜底**。
+///
+/// 事件边沿会丢(tap 被系统关掉 / 重建窗口内的按键 / 安全输入期间一个事件都没有),
+/// 而 latch 的解锁**只有**边沿这一条路 ⇒ 丢一次 ⇒ 快捷键**永久失灵**。
+/// 这一路直接问系统「现在按着没有」,**不依赖任何事件** ⇒ 丢不了。
+Napi::Value ControlKeyHeld(const Napi::CallbackInfo& info) {
+    return Napi::Boolean::New(info.Env(), controlKeyHeldPhysically());
+}
+
+/// **模拟**「系统把这个 tap 关掉了」—— 用来验证**重建**路径。
+///
+/// 真实路径是系统在 tap 超时 / 用户输入时发 `kCGEventTapDisabledByTimeout`。
+/// 那个事件没法在测试里稳定制造,所以这里直接走**同一条**重建路径:
+/// 置位「这一只 tap 完了」的标志 ⇒ 观察线程下一轮就重建它。
+///
+/// 只影响 Control 观察器,不影响别的 tap(录制那一套)。
+Napi::Value SimulateControlTapDisable(const Napi::CallbackInfo& info) {
+    g_controlTapDisabled = true;
+    return Napi::Boolean::New(info.Env(), true);
+}
+
+/// Control 观察器的**实时**状态(诊断用)。
+///
+/// ⚠️ 这些必须是**活的**:旧版界面上的 `controlWatcherRunning` 是启动时的常量,
+/// 观察器死了它还报「在跑」⇒ 排查时被误导(2026-11-02 事故的直接原因之一)。
+Napi::Value ControlWatchStatus(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    Napi::Object out = Napi::Object::New(env);
+    out.Set("running", Napi::Boolean::New(env, g_controlWatchRunning.load()));
+    out.Set("tapReady", Napi::Boolean::New(env, g_controlTapReady.load()));
+    out.Set("tapDisabled", Napi::Boolean::New(env, g_controlTapDisabled.load()));
+    out.Set("disableCount",
+            Napi::Number::New(env, static_cast<double>(g_controlTapDisableCount.load())));
+    out.Set("ctrlDown", Napi::Boolean::New(env, g_controlDown.load()));
+    out.Set("flagsSeen",
+            Napi::Number::New(env, static_cast<double>(g_controlFlagsSeen.load())));
+    out.Set("heldPhysically", Napi::Boolean::New(env, controlKeyHeldPhysically()));
+    out.Set("lastEdgeAtMs", Napi::Number::New(env, g_controlLastEdgeAtMs.load()));
+    return out;
+}
+
 // ── 辅助功能权限 ────────────────────────────────────────────────────
 //
 // `accessibilityTrusted` = 现在有没有「辅助功能」权限(界面拿它显示小问号);
@@ -995,6 +1107,12 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         Napi::Function::New(env, SelectInputSource));
     exports.Set("watchControlKey",
         Napi::Function::New(env, WatchControlKey));
+    exports.Set("controlKeyHeld",
+        Napi::Function::New(env, ControlKeyHeld));
+    exports.Set("controlWatchStatus",
+        Napi::Function::New(env, ControlWatchStatus));
+    exports.Set("simulateControlTapDisable",
+        Napi::Function::New(env, SimulateControlTapDisable));
     return exports;
 }
 

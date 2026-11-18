@@ -852,6 +852,9 @@ ipcMain.handle('native:getStatus', async () => ({
   //    ⇒ 两个版本会同时响应 ⇒ 双回放)。
   // ② latchAvailable / controlWatcherRunning —— Control 只读观察器在不在跑
   //    (不在跑 ⇒ latch 根本解不开,按住 Ctrl 连按会连着触发);
+  //    latchPollAvailable —— **兜底轮询**能不能用(直接问系统「Control 现在
+  //    按着没有」);它不依赖任何事件 ⇒ 事件边沿丢了也能解锁。
+  //    controlTapDisableCount —— 观察器的 tap 被系统关掉过几次(>0 = 观察源出过事)。
   // ③ latchArmed —— 当前是不是武装的(锁着就触发不了)。
   shortcutCtrlS: shortcutStatus.ctrlS,
   shortcutCtrlD: shortcutStatus.ctrlD,
@@ -859,6 +862,8 @@ ipcMain.handle('native:getStatus', async () => ({
   latchAvailable: shortcutStatus.latchAvailable,
   latchArmed: shortcutStatus.latchArmed,
   controlWatcherRunning: shortcutStatus.controlWatcherRunning,
+  latchPollAvailable: shortcutStatus.latchPollAvailable,
+  controlTapDisableCount: shortcutStatus.controlTapDisableCount,
 }));
 
 // 让系统弹出「辅助功能」授权框(用户在弹窗里点「允许」)。
@@ -1235,12 +1240,16 @@ const shortcutStatus = {
   ctrlS: false,
   /** ⌃D(剪贴板直输)注册成功没有 */
   ctrlD: false,
-  /** latch 可用吗(= Control 只读观察器起来了没有) */
+  /** latch 可用吗(= 至少有一路「Control 松开」的来源能用) */
   latchAvailable: false,
   /** 当前是不是武装的(诊断用) */
   latchArmed: true,
-  /** Control 观察器在不在跑 */
+  /** Control 观察器在不在跑(**活的** —— 不是启动时的常量) */
   controlWatcherRunning: false,
+  /** 兜底轮询(直接问系统「Control 现在按着没有」)能不能用 */
+  latchPollAvailable: false,
+  /** 观察器的 tap 被系统关掉过几次(>0 = 观察源出过事) */
+  controlTapDisableCount: 0,
 };
 
 /**
@@ -1381,9 +1390,26 @@ function registerShortcuts() {
     latch.onCtrlChange(ctrlDown);
     shortcutStatus.latchArmed = latch.isArmed();
   });
-  const canLatch = watched === true;
+
+  // **兜底轮询**:直接问系统「物理上 Control 现在按着没有」。
+  //
+  // 事件边沿(tap)会丢:系统把 tap 关掉(超时 / 用户输入)、tap 重建窗口内
+  // 发生的按键、安全输入(session 级 tap 收不到事件)期间 —— 那些边沿一个都收不到。
+  // 而闩锁的解锁**原本只有**边沿这一条路 ⇒ 丢一次 ⇒ 闩锁永远锁着 ⇒
+  // 快捷键**永久失灵**,界面一句提示都没有。
+  //
+  // 实测(2026-11-02):⌃D 连着命中 14 次之后再按就没反应了,
+  // App 自己落的 diag.json 里 `tap.alive=true` 但 `latchArmed=false`。
+  //
+  // 轮询这一路**不依赖任何事件** ⇒ 丢不了。
+  const canPoll = typeof native?.controlKeyHeld === 'function';
+  // 闩锁只要有**一路**「Control 松开」的来源就能用:
+  // 事件边沿(快路径)+ 轮询(兜底)。轮询单独也够用。
+  const canLatch = watched === true || canPoll;
   if (!canLatch) {
     console.warn('[shortcut] 拿不到 Control 按下/松开的只读观察 ⇒ latch 不可用(按住 Ctrl 连按会连着触发)');
+  } else if (watched !== true) {
+    console.warn('[shortcut] 只读 tap 没起来 ⇒ 只靠轮询兜底(解锁最多晚一个轮询周期)');
   }
 
   const fire = (fn, name) => () => {
@@ -1399,7 +1425,32 @@ function registerShortcuts() {
   hotkeyFire = fire;
   shortcutStatus.latchAvailable = canLatch;
   shortcutStatus.latchArmed = latch.isArmed();
-  shortcutStatus.controlWatcherRunning = canLatch;
+  shortcutStatus.controlWatcherRunning = watched === true;
+  shortcutStatus.latchPollAvailable = canPoll;
+
+  // **兜底轮询 + 活的诊断**(每 100ms 一次)。
+  //
+  // ⚠️ 诊断字段必须是**活的**:旧版 `controlWatcherRunning` 是启动时的常量,
+  // 观察器死了它还报「在跑」⇒ 排查时被直接误导(2026-11-02 事故的原因之一)。
+  if (native) {
+    setInterval(() => {
+      if (canPoll) {
+        const held = nativeCall('controlKeyHeld');
+        if (held === null) {
+          // 读不到物理状态 ⇒ 什么都不做(宁可不动,也不要误解锁)。
+        } else if (latch.onCtrlPoll(held)) {
+          console.log('[shortcut] 兜底轮询发现 Control 已经松开 ⇒ 闩锁解锁(那次松开的事件边沿丢了)');
+          shortcutStatus.latchArmed = latch.isArmed();
+        }
+      }
+      const status = nativeCall('controlWatchStatus');
+      if (status) {
+        shortcutStatus.controlWatcherRunning =
+          status.running === true && status.tapReady === true;
+        shortcutStatus.controlTapDisableCount = Number(status.disableCount) || 0;
+      }
+    }, CONTROL_POLL_MS);
+  }
 
   // 第一次按「谁起得更早」决定所有权;之后每 3 秒重查一次 ——
   // 两个版本都在跑时,「起得更早的那个」拥有;
@@ -1415,6 +1466,18 @@ let hotkeysRegistered = false;
 
 /** 每隔多久重查一次全局热键的所有权(毫秒)。 */
 const HOTKEY_OWNERSHIP_POLL_MS = 3000;
+
+/**
+ * 兜底轮询的周期(毫秒):多久问一次系统「物理上 Control 现在按着没有」。
+ *
+ * ## 为什么是 100ms
+ *
+ * - 这是**解锁**的最坏延迟 —— 事件边沿丢了以后,用户最多多等这么久就能再触发;
+ * - 100ms 一次的系统状态查询几乎不花钱(读的是当前硬件修饰键状态)。
+ *
+ * 与 Tauri 版 `commands/native/hotkey.rs` 的 `CONTROL_POLL_MS` **同值**。
+ */
+const CONTROL_POLL_MS = 100;
 
 /** 登记全局热键(拿到所有权时)。 */
 function registerHotkeys() {
